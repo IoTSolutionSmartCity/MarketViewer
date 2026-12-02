@@ -1,0 +1,22 @@
+名称,类别,英文/别名,参数,公式要点,信号/用途,失效场景
+SMA,趋势,Simple Moving Average,5/10/20/60/120/250,收盘价n日算术平均,趋势过滤/止损参考,震荡市假信号多
+EMA,趋势,Exponential MA,n,alpha=2/(n+1)递推,更快的均线,参数敏感
+WMA,趋势,Weighted MA,n,权重1..n加权,短周期更灵敏,噪音大
+MACD,趋势,Moving Average Convergence Divergence,12/26/9,DIF=EMA12-EMA26;DEA=EMA(DIF,9);柱=2*(DIF-DEA),0轴上下金叉分级/背离,单边趋势钝化
+RSI,摆动,Relative Strength Index,6/12/24,100-100/(1+RS),RS=Wilder均涨幅/均跌幅,超买超卖/背离/50轴,趋势市长期钝化
+KDJ,摆动,Stochastic,9/3/3,RSV=(C-LLV9)/(HHV9-LLV9)*100;K=2/3K+1/3RSV;D=2/3D+1/3K;J=3K-2D,低位金叉/高位死叉,强势股钝化
+BOLL,波动,Bollinger Bands,20/2,MID=SMA20;UP=MID+2sigma;LOW=MID-2sigma;%B;带宽,开口/收口/贴轨,趋势股卖飞
+ATR,波动,Average True Range,14/20,TR=max(H-L;|H-Cp|;|L-Cp|);Wilder平滑,止损与仓位单位,无方向信号
+唐奇安通道,趋势,Donchian Channel,20/10,上轨HHV(H,20)下轨LLV(L,10),突破入场/退出,震荡市连续假突破
+ADX,趋势,Average Directional Index,14,DI=100*Wilder(DM)/ATR;DX=100*abs(+DI--DI)/(+DI+-DI);ADX=Wilder(DX),趋势强度>25用于策略切换,滞后
+OBV,量能,On Balance Volume,-,涨日加量跌日减量累加,确认趋势/背离,大阴大阳权重大
+MFI,量能,Money Flow Index,14,典型价TP=(H+L+C)/3;按RSI方式算资金流,资金超买超卖80/20,与RSI高度相关
+CMF,量能,Chaikin Money Flow,20,sum(MFV,20)/sum(V,20);MFV=((C-L)-(H-C))/(H-L)*V,资金流入>0.1,一字板除零
+量比,量能,Volume Ratio,-,当日每分钟量/过去5日每分钟均量,开盘异动筛选,首5分钟噪音
+换手率,量能,Turnover Rate,-,成交量/流通股本,活跃度,次新小盘需单独标定
+CCI,摆动,Commodity Channel Index,14/20,(TP-SMA(TP,20))/(0.015*平均绝对偏差),突破正负100,极端行情失真
+WR,摆动,Williams %R,10,(HHV-C)/(HHV-LLV)*100,超买超卖,与KDJ重复
+ROC,动量,Rate of Change,n,C/C.shift(n)*100,动量因子,跳空敏感
+TRIX,趋势,Triple EMA,12,三重EMA的1日变化率,过滤震荡,信号很慢
+PSY,情绪,Psychological Line,12,上涨天数/n*100,过热>75,样本短
+BIAS,摆动,Bias,6/12/24,(C-MA)/MA*100,超买超卖/回归,强趋势中偏离可持续

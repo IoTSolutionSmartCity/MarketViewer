@@ -1,0 +1,201 @@
+"""A plan is one strategy, or a combination of strategies, written as a dict.
+
+    {"entry": "macd_zero"}                                single strategy
+    {"entry": "macd_zero", "filter": "ma200"}             buy only when the filter holds
+    {"entry": "turtle", "exit": "rsi_revert"}             A buys; A or B, whichever is first, sells
+    {"regime": {"trend": "turtle", "range": "boll_revert"}}  trend states use one, the rest use the other
+
+Every piece only looks at the current candle and earlier ones.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+
+from .indicators import adx as adx_fn
+from .indicators import sma
+from .states import annotate
+from .strategies import BY_ID
+
+FILTERS = {
+    "ma200": {
+        "name": "收盘在 200 根均线上方",
+        "short": "200均线上方",
+        "why": "长线趋势向上时才做多，避开长期下跌的股票。",
+    },
+    "ma60": {
+        "name": "收盘在 60 根均线上方",
+        "short": "60均线上方",
+        "why": "中期趋势向上时才做多。",
+    },
+    "vol20": {
+        "name": "成交量高于 20 根均量",
+        "short": "放量",
+        "why": "有资金参与的信号才做，缩量的信号容易是假动作。",
+    },
+    "adx25": {
+        "name": "ADX 高于 25",
+        "short": "ADX>25",
+        "why": "只在有明显趋势时出手。",
+    },
+}
+
+TREND_GROUP = ("ma_cross", "macd_zero", "turtle", "adx_trend", "boll_squeeze", "cross_group")
+RANGE_GROUP = ("boll_revert", "rsi_revert", "kdj_volume")
+
+
+def spec_key(spec: dict) -> str:
+    return json.dumps(spec, sort_keys=True, ensure_ascii=False)
+
+
+def spec_id(spec: dict) -> str:
+    if spec.get("regime"):
+        return f"regime:{spec['regime']['trend']}|{spec['regime']['range']}"
+    parts = [spec["entry"]]
+    if spec.get("exit"):
+        parts.append(f"exit:{spec['exit']}")
+    if spec.get("filter"):
+        parts.append(f"f:{spec['filter']}")
+    return "+".join(parts)
+
+
+def spec_kind(spec: dict) -> str:
+    if spec.get("regime"):
+        return "regime"
+    if spec.get("exit"):
+        return "backup"
+    if spec.get("filter"):
+        return "filter"
+    return "single"
+
+
+KIND_NAME = {
+    "single": "单一策略",
+    "filter": "策略 + 过滤",
+    "backup": "A 进场，B 兜底",
+    "regime": "按走势切换",
+}
+
+
+def _name(sid: str) -> str:
+    strategy = BY_ID.get(sid)
+    return strategy.name if strategy else sid
+
+
+def spec_label(spec: dict) -> str:
+    if spec.get("regime"):
+        return f"趋势期用「{_name(spec['regime']['trend'])}」，其余时间用「{_name(spec['regime']['range'])}」"
+    text = f"「{_name(spec['entry'])}」"
+    if spec.get("exit"):
+        text += f" 进场，「{_name(spec['exit'])}」兜底离场"
+    if spec.get("filter"):
+        text += f"，只在{FILTERS[spec['filter']]['short']}时买"
+    return text
+
+
+def validate(spec) -> dict:
+    if isinstance(spec, str):
+        if spec in BY_ID:
+            return {"entry": spec}
+        spec = json.loads(spec)
+    if not isinstance(spec, dict):
+        raise ValueError("方案格式不对")
+    if spec.get("regime"):
+        regime = spec["regime"]
+        if regime.get("trend") not in BY_ID or regime.get("range") not in BY_ID:
+            raise ValueError("切换方案里有不认识的策略")
+        return {"regime": {"trend": regime["trend"], "range": regime["range"]}}
+    if spec.get("entry") not in BY_ID:
+        raise ValueError("方案里没有进场策略")
+    clean = {"entry": spec["entry"]}
+    if spec.get("exit"):
+        if spec["exit"] not in BY_ID:
+            raise ValueError("兜底策略不认识")
+        clean["exit"] = spec["exit"]
+    if spec.get("filter"):
+        if spec["filter"] not in FILTERS:
+            raise ValueError("过滤条件不认识")
+        clean["filter"] = spec["filter"]
+    return clean
+
+
+def filter_series(df: pd.DataFrame, fid: str) -> pd.Series:
+    close = df["c"].astype(float)
+    if fid == "ma200":
+        return (close > sma(close, 200)).fillna(False)
+    if fid == "ma60":
+        return (close > sma(close, 60)).fillna(False)
+    if fid == "vol20":
+        volume = df["v"].astype(float)
+        return (volume > volume.rolling(20).mean()).fillna(False)
+    if fid == "adx25":
+        _p, _m, line = adx_fn(df["h"].astype(float), df["l"].astype(float), close, 14)
+        return (line > 25).fillna(False)
+    raise ValueError(f"unknown filter {fid}")
+
+
+class SignalBook:
+    """Caches each strategy signal and filter so many plans can share them."""
+
+    def __init__(self, df: pd.DataFrame, states: list[str] | None = None, params: dict | None = None):
+        self.df = df.reset_index(drop=True)
+        self._states = states
+        self.params = params or {}
+        self._signals: dict[str, np.ndarray] = {}
+        self._filters: dict[str, np.ndarray] = {}
+
+    @property
+    def states(self) -> list[str]:
+        if self._states is None:
+            self._states = annotate(self.df)["states"]
+        return self._states
+
+    def signal(self, sid: str) -> np.ndarray:
+        if sid not in self._signals:
+            raw = BY_ID[sid].signal(self.df, self.params.get(sid))
+            self._signals[sid] = np.asarray(raw, dtype=int)
+        return self._signals[sid]
+
+    def filter(self, fid: str) -> np.ndarray:
+        if fid not in self._filters:
+            self._filters[fid] = np.asarray(filter_series(self.df, fid), dtype=bool)
+        return self._filters[fid]
+
+    def build(self, spec: dict) -> np.ndarray:
+        spec = validate(spec)
+        if spec.get("regime"):
+            trend = self.signal(spec["regime"]["trend"])
+            other = self.signal(spec["regime"]["range"])
+            in_trend = np.array([state in ("up", "down") for state in self.states], dtype=bool)
+            return np.where(in_trend, trend, other).astype(int)
+        base = self.signal(spec["entry"])
+        buy = base == 1
+        sell = base == -1
+        if spec.get("filter"):
+            buy = buy & self.filter(spec["filter"])
+        if spec.get("exit"):
+            sell = sell | (self.signal(spec["exit"]) == -1)
+        return np.where(buy, 1, np.where(sell, -1, 0)).astype(int)
+
+
+def build_signal(df: pd.DataFrame, spec: dict, states: list[str] | None = None) -> pd.Series:
+    book = SignalBook(df, states)
+    return pd.Series(book.build(spec), index=df.index)
+
+
+def all_specs() -> list[dict]:
+    specs = [{"entry": sid} for sid in BY_ID]
+    for sid in BY_ID:
+        for fid in FILTERS:
+            specs.append({"entry": sid, "filter": fid})
+    for first in BY_ID:
+        for second in BY_ID:
+            if first != second:
+                specs.append({"entry": first, "exit": second})
+    for trend in TREND_GROUP:
+        for other in RANGE_GROUP:
+            specs.append({"regime": {"trend": trend, "range": other}})
+    return specs

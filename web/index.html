@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MarketViewer</title>
+  <link rel="stylesheet" href="style.css?v=11">
+</head>
+<body>
+  <div class="shell">
+    <aside class="side">
+      <div class="brand"><div class="brand-mark"></div><div>MarketViewer<small>本机看盘 · 回测 · 模拟交易</small></div></div>
+      <nav class="nav" id="nav">
+        <a href="#/dash" data-page="dash"><span class="ico">◉</span>总览</a>
+        <a href="#/lab" data-page="lab"><span class="ico">⚗</span>模拟器</a>
+        <a href="#/library" data-page="library"><span class="ico">≡</span>策略库</a>
+        <a href="#/trade" data-page="trade"><span class="ico">⇄</span>交易</a>
+        <a href="#/connect" data-page="connect"><span class="ico">⌁</span>连接</a>
+        <a href="#/settings" data-page="settings"><span class="ico">⚙</span>设置</a>
+      </nav>
+      <a class="side-card" href="#/connect" id="modeCard" data-tip="点这里切换模拟/真实、股票/期权。真实账户每次启动都要重新解锁。" data-tip-title="账户模式">
+        <div class="label">账户模式</div>
+        <div class="mode-line" id="modeLine"><span class="tag sim">模拟</span><span class="tag">股票</span></div>
+      </a>
+      <div class="side-card">
+        <div class="label">K线下载</div>
+        <div class="bar" id="sideBar"><i style="width:0%"></i></div>
+        <div class="mini-progress" id="sideProgress">—</div>
+      </div>
+      <div class="side-foot">
+        <div class="conn-pill"><span class="dot off" id="connDot"></span><span id="connText">未连接</span></div>
+        <div class="row">
+          <button class="sm" id="colorToggle" type="button" data-tip="切换涨跌颜色：港股习惯涨红跌绿，美股习惯涨绿跌红。">涨绿</button>
+          <button class="sm danger" id="kill" type="button" data-tip="关掉全部自动交易，并撤销本程序挂出的未完成订单。" data-tip-title="急停">急停</button>
+        </div>
+      </div>
+    </aside>
+    <div class="main-col">
+      <header class="topbar">
+        <div class="crumbs" id="crumbs"><b>总览</b></div>
+        <div class="search" id="topSearch"><input placeholder="搜索股票：代码或名称，如 700、AAPL、腾讯" autocomplete="off"></div>
+      </header>
+      <p id="note" class="note" hidden></p>
+      <main id="view"></main>
+    </div>
+  </div>
+  <div id="tip" class="tip" hidden></div>
+  <div id="toast"></div>
+  <script src="lightweight-charts.standalone.production.js"></script>
+  <script src="js/core.js?v=11"></script>
+  <script src="js/charts.js?v=11"></script>
+  <script src="js/dash.js?v=11"></script>
+  <script src="js/stock.js?v=11"></script>
+  <script src="js/lab.js?v=11"></script>
+  <script src="js/library.js?v=11"></script>
+  <script src="js/trade.js?v=11"></script>
+  <script src="js/connect.js?v=11"></script>
+  <script src="js/settings.js?v=11"></script>
+  <script src="js/boot.js?v=11"></script>
+</body>
+</html>
