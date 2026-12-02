@@ -1,8 +1,12 @@
 import pytest
 
+import numpy as np
+
+import app.trader as trader_module
 from app.config import Config
+from app.futu_client import FutuError
 from app.store import Store
-from app.trader import Trader, is_option, pick_account
+from app.trader import Trader, exchange_now, is_option, pick_account
 
 ACCOUNTS = [
     {"acc_id": 1, "trd_env": "REAL", "trdmarket_auth": ["HK", "US"], "acc_status": "ACTIVE"},
@@ -14,7 +18,12 @@ ACCOUNTS = [
 
 class FakeClient:
     def __init__(self):
-        self.orders = []
+        self.placed = []
+        self.open_orders = []
+        self.session = "AFTERNOON"
+        self.assets = 100000
+        self.fail_positions = False
+        self.currencies = []
         self.cancelled = []
         self.connected = True
 
@@ -25,17 +34,26 @@ class FakeClient:
         return None
 
     def place_order(self, **kwargs):
-        self.orders.append(kwargs)
+        self.placed.append(kwargs)
         return {"order_id": "OID-1", "order_status": "SUBMITTED"}
 
     def cancel_order(self, **kwargs):
         self.cancelled.append(kwargs)
 
     def positions(self, trd_env, acc_id):
+        if self.fail_positions:
+            raise FutuError("offline")
         return []
 
-    def funds(self, trd_env, acc_id):
-        return {"available_funds": 100000, "cash": 100000}
+    def funds(self, trd_env, acc_id, currency="HKD"):
+        self.currencies.append(currency)
+        return {"available_funds": 100000, "cash": 100000, "total_assets": self.assets}
+
+    def orders(self, trd_env, acc_id):
+        return self.open_orders
+
+    def market_states(self, codes):
+        return [{"code": code, "market_state": self.session} for code in codes]
 
 
 def _trader(tmp_path):
@@ -67,7 +85,7 @@ def test_real_orders_stay_locked_and_password_is_not_saved(tmp_path):
         trader.place(**_order("REAL"))
     with pytest.raises(PermissionError):
         trader.set_mode("REAL")
-    assert fake.orders == []
+    assert fake.placed == []
     trader.unlock("secret-pass")
     assert trader.unlocked is True
     assert "secret-pass" not in config.path.read_text()
@@ -77,7 +95,7 @@ def test_real_orders_stay_locked_and_password_is_not_saved(tmp_path):
     trader.set_mode("REAL")
     trader.place(**_order("REAL"))
     trader.place(**_order("SIMULATE", "HK.00700"))
-    assert [(item["trd_env"], item["acc_id"]) for item in fake.orders] == [("REAL", "1"), ("SIMULATE", "2")]
+    assert [(item["trd_env"], item["acc_id"]) for item in fake.placed] == [("REAL", "1"), ("SIMULATE", "2")]
     with pytest.raises(PermissionError):
         trader.place(**{**_order("SIMULATE"), "confirmed": False})
     trader.set_mode("SIMULATE")
@@ -106,3 +124,71 @@ def test_real_auto_needs_its_own_switch_and_kill_cancels_app_orders(tmp_path):
         trader.place(**{**_order("SIMULATE"), "source": "auto"})
     trader.set_mode("SIMULATE")
     assert trader.real_auto_enabled is False
+
+
+def test_loss_limit_fails_closed_and_counts_each_account(tmp_path):
+    trader, fake, store, config = _trader(tmp_path)
+    config.data["daily_loss_limit"] = 500
+    store.save_rule("US.AAPL", "ma_cross", "1d", True, "SIMULATE", "")
+    assert trader._loss_hit() is False
+    fake.fail_positions = True
+    assert trader._loss_hit() is True
+    assert trader.loss_stopped is False
+    fake.fail_positions = False
+    fake.assets = 99400
+    assert trader._loss_hit() is True
+    assert trader.loss_stopped is True
+    assert store.rules()[0]["enabled"] == 0
+
+
+def _auto_setup(tmp_path, monkeypatch, age_days=0):
+    trader, fake, store, _config = _trader(tmp_path)
+    code = "US.AAPL"
+    today = exchange_now(code) // 86400 * 86400 - age_days * 86400
+    rows = [
+        {"ts": today - (69 - i) * 86400, "o": 10, "h": 11, "l": 9, "c": 10 + (i == 69), "v": 1000, "turnover_rate": 0}
+        for i in range(70)
+    ]
+    store.upsert_stock(code, "Apple", 1, 1)
+    store.set_price_mode(code, "raw")
+    store.upsert_candles(code, "1d", rows)
+    store.mark_updated(code)
+    store.save_rule(code, "ma_cross", "1d", True, "SIMULATE", "")
+
+    class Book:
+        def __init__(self, frame, states):
+            self.n = len(frame)
+
+        def build(self, spec):
+            signal = np.zeros(self.n)
+            signal[-2] = 1
+            return signal
+
+    monkeypatch.setattr(trader_module, "SignalBook", Book)
+    return trader, fake, store
+
+
+def test_auto_order_uses_newest_price_and_stock_currency(tmp_path, monkeypatch):
+    trader, fake, store = _auto_setup(tmp_path, monkeypatch)
+    trader._auto_once()
+    assert len(fake.placed) == 1
+    assert fake.placed[0]["price"] == 11
+    assert fake.currencies[-1] == "USD"
+    trader._auto_once()
+    assert len(fake.placed) == 1
+
+
+def test_auto_waits_for_the_session_and_skips_stale_or_pending(tmp_path, monkeypatch):
+    trader, fake, store = _auto_setup(tmp_path, monkeypatch)
+    fake.session = "CLOSED"
+    trader._auto_once()
+    assert fake.placed == [] and store.rules()[0]["last_signal_ts"] is None
+    fake.session = "AFTERNOON"
+    fake.open_orders = [{"code": "US.AAPL", "order_status": "SUBMITTED"}]
+    trader._auto_once()
+    assert fake.placed == []
+
+    stale, stale_fake, _ = _auto_setup(tmp_path / "old", monkeypatch, age_days=5)
+    stale._auto_once()
+    assert stale_fake.placed == []
+    assert "太旧" in stale.status["auto_note"]

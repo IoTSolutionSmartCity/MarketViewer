@@ -68,6 +68,7 @@ def test_tuning_does_not_look_at_the_later_part():
     other = evaluate(wrecked, strategy, "US.TEST", COSTS, states)
     assert original["params"] == other["params"]
     assert original["sample"] == "oos"
+    assert original["rank"]["ALL"] == original["insample"]["stats"]["expectancy"]
     assert original["by_state"]["ALL"]["too_few"] is True or original["by_state"]["ALL"]["n"] >= 0
 
 
@@ -75,4 +76,5 @@ def test_hk_and_us_costs_differ():
     hk = trade_cost("HK.00700", 100, 100, "SELL", COSTS)
     us = trade_cost("US.AAPL", 100, 100, "SELL", COSTS)
     assert hk > us
-    assert trade_cost("HK.00700", 100, 100, "SELL", COSTS) > trade_cost("HK.00700", 100, 100, "BUY", COSTS)
+    buy = trade_cost("HK.00700", 100, 100, "BUY", COSTS)
+    assert buy == hk and buy >= 100 * 100 * COSTS["hk_stamp_rate"]

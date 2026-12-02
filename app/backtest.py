@@ -35,7 +35,7 @@ def trade_cost(code: str, price: float, qty: float, side: str, costs: dict) -> f
     market = market_of(code)
     if market == "HK":
         commission = max(notional * float(costs["hk_commission_rate"]), float(costs["hk_min_commission"]))
-        stamp = notional * float(costs["hk_stamp_rate"]) if side == "SELL" else 0.0
+        stamp = notional * float(costs["hk_stamp_rate"])
         slip = notional * float(costs["hk_slippage_bps"]) / 10000.0
         return commission + stamp + float(costs["hk_platform"]) + slip
     if market == "US":
@@ -225,6 +225,16 @@ def _score(result: dict) -> float:
     return float(stats["expectancy"])
 
 
+def _by_state(result: dict) -> dict:
+    out = {"ALL": result["stats"]}
+    grouped: dict[str, list] = {}
+    for trade in result["trades"]:
+        grouped.setdefault(trade["state"], []).append(trade)
+    for name, items in grouped.items():
+        out[name] = _subset_stats(items)
+    return out
+
+
 def evaluate(df: pd.DataFrame, strategy: Strategy, code: str, costs: dict,
              states: list[str], lot_size: int = 0, cash: float = 100_000,
              keep_curves: bool = False) -> dict:
@@ -239,13 +249,9 @@ def evaluate(df: pd.DataFrame, strategy: Strategy, code: str, costs: dict,
             frame, signal, code, costs, states, cash, lot_size=lot_size,
             atr=_atr(frame), keep_curve=keep_curves,
         )
-        by_state = {"ALL": full["stats"]}
-        grouped: dict[str, list] = {}
-        for trade in full["trades"]:
-            grouped.setdefault(trade["state"], []).append(trade)
-        for name, items in grouped.items():
-            by_state[name] = _subset_stats(items)
+        by_state = _by_state(full)
         return {
+            "rank": {name: stats["expectancy"] for name, stats in by_state.items()},
             "id": strategy.id,
             "name": strategy.name,
             "params": params,
@@ -280,13 +286,13 @@ def evaluate(df: pd.DataFrame, strategy: Strategy, code: str, costs: dict,
         frame, full_signal, code, costs, states, cash, start=split,
         lot_size=lot_size, atr=_atr(frame), keep_curve=keep_curves,
     )
-    by_state = {"ALL": oos["stats"]}
-    grouped = {}
-    for trade in oos["trades"]:
-        grouped.setdefault(trade["state"], []).append(trade)
-    for name, items in grouped.items():
-        by_state[name] = _subset_stats(items)
+    by_state = _by_state(oos)
     return {
+        # Ranked on the earlier bars only, so the later bars stay an honest check.
+        "rank": {
+            name: stats["expectancy"] for name, stats in _by_state(insample).items()
+            if name == "ALL" or stats["n"] >= 5
+        },
         "id": strategy.id,
         "name": strategy.name,
         "params": best,

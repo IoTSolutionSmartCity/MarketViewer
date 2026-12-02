@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS fit_results (
   sample TEXT,
   params TEXT,
   updated INTEGER,
+  pick_score REAL,
   PRIMARY KEY (code, k, strategy, state)
 );
 
@@ -110,6 +111,7 @@ MIGRATIONS = [
     "ALTER TABLE fit_results ADD COLUMN params TEXT",
     "ALTER TABLE stocks ADD COLUMN price_mode TEXT NOT NULL DEFAULT 'qfq'",
     "ALTER TABLE stocks ADD COLUMN rehab_ts INTEGER",
+    "ALTER TABLE fit_results ADD COLUMN pick_score REAL",
 ]
 
 DERIVED = {
@@ -388,23 +390,23 @@ class Store:
         return dict(row) if row else None
 
     def save_fit(self, code: str, k: str, strategy: str, state: str, stats: dict,
-                 sample: str, params: dict | None = None) -> None:
+                 sample: str, params: dict | None = None, pick_score: float | None = None) -> None:
         with self._lock:
             self._conn.execute(
                 """INSERT INTO fit_results
                    (code, k, strategy, state, ret, win_rate, avg_win, avg_loss, max_dd,
-                    n_trades, expectancy, too_few, sample, params, updated)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    n_trades, expectancy, too_few, sample, params, updated, pick_score)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(code, k, strategy, state) DO UPDATE SET
                      ret=excluded.ret, win_rate=excluded.win_rate, avg_win=excluded.avg_win,
                      avg_loss=excluded.avg_loss, max_dd=excluded.max_dd, n_trades=excluded.n_trades,
                      expectancy=excluded.expectancy, too_few=excluded.too_few, sample=excluded.sample,
-                     params=excluded.params, updated=excluded.updated""",
+                     params=excluded.params, updated=excluded.updated, pick_score=excluded.pick_score""",
                 (
                     code, k, strategy, state, stats.get("ret"), stats.get("win_rate"),
                     stats.get("avg_win"), stats.get("avg_loss"), stats.get("max_dd"),
                     stats.get("n"), stats.get("expectancy"), 1 if stats.get("too_few") else 0,
-                    sample, json.dumps(params or {}, ensure_ascii=False), int(time.time()),
+                    sample, json.dumps(params or {}, ensure_ascii=False), int(time.time()), pick_score,
                 ),
             )
             self._conn.commit()

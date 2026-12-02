@@ -163,7 +163,8 @@ def compute_fit(store, code: str, k: str, costs: dict, lot: int, cash: float = 1
         LAST_STATE[(code, k)] = pack["states"][-1]
     for sid, item in pack["results"].items():
         for state, stats in item["by_state"].items():
-            store.save_fit(code, k, sid, state, stats, item["sample"], item["params"])
+            store.save_fit(code, k, sid, state, stats, item["sample"], item["params"],
+                           item["rank"].get(state, item["rank"].get("ALL")))
     _CACHE[key] = pack
     if len(_CACHE) > 40:
         _CACHE.pop(next(iter(_CACHE)))
@@ -179,7 +180,7 @@ def _best(results: dict, state: str):
         if not stats or not stats.get("n"):
             continue
         trusted = 0 if stats.get("too_few") else 1
-        score = stats.get("expectancy")
+        score = item["rank"].get(state, item["rank"].get("ALL"))
         score = float(score) if score is not None else -1e9
         ranked.append((trusted, score, sid, stats))
     if not ranked:
@@ -556,7 +557,7 @@ def dashboard_hint(store, code: str) -> dict:
         pool = [row for row in fit if row["state"] == "ALL"]
     if not pool:
         return {"state": state, "state_name": STATE_NAME.get(state, ""), "strategy": None, "signal": "等待数据"}
-    pool.sort(key=lambda row: row["expectancy"] if row.get("expectancy") is not None else -1e9, reverse=True)
+    pool.sort(key=lambda row: row["pick_score"] if row.get("pick_score") is not None else -1e9, reverse=True)
     best = pool[0]
     params = {}
     if best.get("params"):

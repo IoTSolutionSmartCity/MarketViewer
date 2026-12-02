@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 import threading
 import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -21,6 +23,21 @@ from .strategies import BY_ID
 
 OPTION_CODE = re.compile(r"^[A-Z]{2}\.[A-Z0-9]+\d{6}[CP]\d+$")
 AUTO_EVERY = 20.0
+BAR_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "1d": 86400, "1w": 7 * 86400, "1mo": 31 * 86400}
+MARKET_TZ = {"HK": "Asia/Hong_Kong", "US": "America/New_York"}
+OPEN_SESSION = ("MORNING", "AFTERNOON")
+ORDER_DONE = (
+    "FILLED_ALL", "CANCELLED_ALL", "CANCELLED_PART", "SUBMIT_FAILED",
+    "FAILED", "DISABLED", "DELETED", "FILL_CANCELLED",
+)
+
+
+def exchange_now(code: str) -> int | None:
+    """Now on the exchange's clock, in the as-if-UTC seconds the candles use."""
+    zone = MARKET_TZ.get(market_of(code))
+    if not zone:
+        return None
+    return int(datetime.now(ZoneInfo(zone)).replace(tzinfo=timezone.utc).timestamp())
 
 
 def is_option(code: str) -> bool:
@@ -63,6 +80,8 @@ class Trader:
         self._stop = threading.Event()
         self._thread = None
         self._last_auto = 0.0
+        self._day_start: dict[tuple, float] = {}
+        self._sessions: dict | None = None
 
     @property
     def real_enabled(self) -> bool:
@@ -275,9 +294,9 @@ class Trader:
         if limit <= 0:
             self.status["auto_note"] = "要先在交易页设置当日亏损上限，自动交易才会运行"
             return True
-        total = 0.0
+        worst = None
         seen = set()
-        saw_any = False
+        day = time.strftime("%Y-%m-%d")
         for rule in self.store.rules():
             if not rule.get("enabled"):
                 continue
@@ -288,24 +307,24 @@ class Trader:
             seen.add(key)
             try:
                 positions = self.client.positions(rule["trd_env"], account)
-            except FutuError as exc:
-                self.status["auto_note"] = str(exc)
-                continue
-            for pos in positions:
-                value = pos.get("today_pl_val")
-                if value is None:
-                    continue
-                saw_any = True
-                total += float(value)
-        self.status["today_pl"] = total if saw_any else self.status.get("today_pl")
-        if saw_any and total <= -abs(limit):
+                assets = float(self.client.funds(rule["trd_env"], account)["total_assets"])
+            except (FutuError, KeyError, TypeError, ValueError) as exc:
+                self.status["auto_note"] = f"读不到账户 {account} 的盈亏，这一轮不自动下单：{exc}"
+                return True
+            today = sum(float(pos["today_pl_val"]) for pos in positions if pos.get("today_pl_val") is not None)
+            # Closed positions may drop out of today_pl_val, so also compare with the day's first asset value.
+            change = min(today, assets - self._day_start.setdefault((*key, day), assets))
+            worst = change if worst is None else min(worst, change)
+        self.status["today_pl"] = worst
+        if worst is not None and worst <= -abs(limit):
             self.loss_stopped = True
             self.store.disable_all_rules()
-            self.status["auto_note"] = "当日亏损达到上限，自动交易已停止，直到你重新打开。"
+            self.status["auto_note"] = "有账户的当日亏损达到上限，自动交易已停止，直到你重新打开。"
             return True
         return False
 
     def _auto_once(self) -> None:
+        self._sessions = None
         for rule in self.store.rules():
             if not rule.get("enabled"):
                 continue
@@ -316,16 +335,38 @@ class Trader:
             except Exception as exc:
                 self.status["auto_note"] = f"{rule.get('code')} {exc}"
 
+    def _stale(self, code: str, k: str, last_bar_ts: int) -> str:
+        slack = 2 * 60 * float(self.config.data.get("update_interval_minutes") or 15)
+        if time.time() - ((self.store.stock(code) or {}).get("last_update") or 0) > slack:
+            return "行情超过两个更新周期没有刷新"
+        now = exchange_now(code)
+        if now is None:
+            return "这个市场不支持自动交易"
+        if now - last_bar_ts > BAR_SECONDS.get(k, 86400) + slack:
+            return "最新一根K线太旧"
+        return ""
+
+    def _in_session(self, code: str) -> bool:
+        if self._sessions is None:
+            codes = sorted({rule["code"] for rule in self.store.rules() if rule.get("enabled")})
+            self._sessions = {row.get("code"): row.get("market_state") for row in self.client.market_states(codes)}
+        return self._sessions.get(code) in OPEN_SESSION
+
     def _rule(self, rule: dict) -> None:
         spec = rule.get("spec") or ({"entry": rule["strategy"]} if rule["strategy"] in BY_ID else None)
         if not spec:
             return
         spec = validate(spec)
+        code = rule["code"]
         k = rule.get("k") or "1d"
-        rows = self.store.candles(rule["code"], k)
+        rows = self.store.candles(code, k)
         if len(rows) < 60:
             return
         frame = pd.DataFrame(rows[-3000:]).reset_index(drop=True)
+        stale = self._stale(code, k, int(frame["ts"].iloc[-1]))
+        if stale:
+            self.status["auto_note"] = f"{code} {stale}，这一轮不下单"
+            return
         states = annotate(frame)["states"] if spec.get("regime") else None
         signal = SignalBook(frame, states).build(spec)
         if len(signal) < 2:
@@ -334,23 +375,31 @@ class Trader:
         if rule.get("last_signal_ts") == signal_ts:
             return
         side_signal = int(signal[-2])
-        self.store.set_rule_signal(rule["code"], rule["strategy"], k, signal_ts)
+        if side_signal != 0 and not self._in_session(code):
+            # Keep the signal; it is tried again once the regular session is open.
+            return
+        self.store.set_rule_signal(code, rule["strategy"], k, signal_ts)
         if side_signal == 0:
             return
-        price = float(frame["c"].iloc[-2])
+        # The backtest fills at the next open, so use the newest price, not the signal bar's close.
+        price = float(frame["c"].iloc[-1])
         if price <= 0:
             return
-        account = rule.get("acc_id") or self.resolve(rule["trd_env"], rule["code"])
+        account = rule.get("acc_id") or self.resolve(rule["trd_env"], code)
         if not account:
             return
-        held = self._held_qty(rule["trd_env"], account, rule["code"])
+        for order in self.client.orders(rule["trd_env"], account):
+            if order.get("code") == code and order.get("order_status") not in ORDER_DONE:
+                self.status["auto_note"] = f"{code} 还有未成交的订单，这次信号不再下单"
+                return
+        held = self._held_qty(rule["trd_env"], account, code)
         if side_signal == 1 and held > 0:
             return
         if side_signal == -1 and held <= 0:
             return
-        lot = lot_of(rule["code"], (self.store.stock(rule["code"]) or {}).get("lot_size") or 0)
+        lot = lot_of(code, (self.store.stock(code) or {}).get("lot_size") or 0)
         if side_signal == 1:
-            qty = self._buy_qty(frame, rule["trd_env"], account, price, lot)
+            qty = self._buy_qty(frame, rule["trd_env"], account, code, price, lot)
             side = "BUY"
         else:
             qty = held
@@ -358,7 +407,7 @@ class Trader:
         if qty <= 0:
             return
         self.place(
-            code=rule["code"], side=side, qty=qty, price=price, order_type="NORMAL",
+            code=code, side=side, qty=qty, price=price, order_type="NORMAL",
             trd_env=rule["trd_env"], acc_id=account,
             reason=f"自动 {rule.get('label') or rule['strategy']} 上一根K线信号", confirmed=True, source="auto",
         )
@@ -376,7 +425,7 @@ class Trader:
         frame = pd.DataFrame(rows[-300:]).reset_index(drop=True)
         price = float(frame["c"].iloc[-1])
         lot = lot_of(code, (self.store.stock(code) or {}).get("lot_size") or 0)
-        qty = self._buy_qty(frame, "SIMULATE", account, price, lot)
+        qty = self._buy_qty(frame, "SIMULATE", account, code, price, lot)
         if qty <= 0:
             raise PermissionError("模拟账户资金不够买一手")
         return self.place(
@@ -394,10 +443,11 @@ class Trader:
                     return 0.0
         return 0.0
 
-    def _buy_qty(self, frame: pd.DataFrame, trd_env: str, acc_id: str, price: float, lot: int = 1) -> int:
+    def _buy_qty(self, frame: pd.DataFrame, trd_env: str, acc_id: str, code: str, price: float, lot: int = 1) -> int:
         """Risk 1% of cash per trade, rounded to whole lots, at least one lot if affordable."""
         try:
-            funds = self.client.funds(trd_env, acc_id)
+            # Cash must be in the stock's currency, or US sizes come out about 7.8 times too big.
+            funds = self.client.funds(trd_env, acc_id, currency="USD" if market_of(code) == "US" else "HKD")
             cash = float(funds.get("available_funds") or funds.get("cash") or 0)
         except FutuError:
             return 0

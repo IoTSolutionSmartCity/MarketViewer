@@ -12,8 +12,8 @@ MV.pages.trade = async (view) => {
       <section class="card">
         <h2>当日亏损上限</h2>
         <form id="limitForm" class="row" style="margin-top:10px"><input name="daily_loss_limit" type="number" step="any" value="${MV.esc(cfg.daily_loss_limit || 0)}" style="width:130px"><button type="submit">保存</button></form>
-        <p class="help" style="margin-top:8px">大于 0 之后自动交易才会运行。当天亏到这条线，所有自动规则关闭，直到你手动恢复。</p>
-        <p style="margin:8px 0 0">今日盈亏 <b class="num ${MV.cls(t.today_pl)}">${MV.num(t.today_pl)}</b></p>
+        <p class="help" style="margin-top:8px">大于 0 之后自动交易才会运行。每个账户单独计算，按该账户自己的货币；任何一个账户当天亏到这条线，所有自动规则关闭，直到你手动恢复。读不到账户盈亏时，自动交易暂停。</p>
+        <p style="margin:8px 0 0">今日盈亏（最差的账户）<b class="num ${MV.cls(t.today_pl)}">${MV.num(t.today_pl)}</b></p>
         ${t.auto_note ? `<p class="small amber" style="margin:6px 0 0">${MV.esc(t.auto_note)}</p>` : ""}
       </section>
       <section class="card">

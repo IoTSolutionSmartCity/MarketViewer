@@ -225,10 +225,11 @@ class FutuClient:
             ret, data = fn(*args, **kwargs)
             return self._check(ret, data)
 
-    def funds(self, trd_env: str, acc_id: str, refresh: bool = False) -> dict:
+    def funds(self, trd_env: str, acc_id: str, refresh: bool = False, currency: str = "HKD") -> dict:
         data = self._call_trade(
             self._need_trade().accinfo_query,
-            trd_env=self._env(trd_env), acc_id=int(acc_id), refresh_cache=refresh, currency=futu.Currency.HKD,
+            trd_env=self._env(trd_env), acc_id=int(acc_id), refresh_cache=refresh,
+            currency=futu.Currency.USD if currency == "USD" else futu.Currency.HKD,
         )
         rows = _frame(data)
         return rows[0] if rows else {}
