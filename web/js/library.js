@@ -1,4 +1,41 @@
 /* 策略库: strategy cards; clicking one explains it on a real stock with narrated trades. */
+const WORDS = [
+  ["看图", [
+    ["K线", "一根K线代表一段时间（一天、一小时、一分钟…），记了四个价格：开盘、最高、最低、收盘。颜色表示这段时间是涨还是跌。"],
+    ["均线（MA / EMA）", "最近 N 根收盘价的平均，可以当成「这段时间大家的平均买入成本」。价格在均线上方，说明这批人多数在赚钱。"],
+    ["趋势 / 震荡", "趋势 = 价格朝一个方向走。震荡 = 在一个区间里来回。两种情况适合的买卖方法正好相反，所以先分清现在是哪一种。"],
+    ["收口", "最近波动特别小，像弹簧被压住。之后常常会有一段大行情，但往哪边走事先不知道。"],
+    ["金叉 / 死叉", "快的线从下往上穿过慢的线叫金叉，表示短期在变强。反过来叫死叉，表示短期在变弱。"],
+    ["背离", "价格创了新高，但指标没有跟着创新高（或者反过来）。意思是涨或跌的力气在变小，可能要转向。"],
+    ["放量 / 缩量", "成交量比平时多叫放量，比平时少叫缩量。上涨时放量更可信，没有量的上涨容易回落。"],
+    ["转折点", "走势可能变方向的那一天。程序按固定规则标出来，点一下能看到当天的具体数字和原因。"],
+    ["ATR（平均波动）", "这只股票平时一天上下动多少。用来定止损放多远：放得比平时的波动还近，很容易被正常抖动碰到。"],
+  ]],
+  ["策略和测试", [
+    ["策略", "一套写死的买卖规则，例如「短均线升到长均线上面就买，跌回下面就卖」。它不猜未来，只是照规则做。"],
+    ["信号", "策略在某一根K线上说「买」「卖」或「不动（观望）」。大多数日子都是观望。"],
+    ["回测 / 模拟器", "拿历史K线假装照规则交易一遍，看结果。过去赚钱不代表以后赚钱，但过去都不赚钱的规则更不用考虑。"],
+    ["前 70% / 后 30%", "把历史切成两段。前 70% 用来挑规则，后 30% 规则没见过，用来检验。只在前段好看的规则多半是碰巧。"],
+    ["平均每笔（期望值）", "按这套规则做，平均每一笔赚或亏百分之多少，已经扣了手续费。正数才值得考虑。"],
+    ["胜率", "赚钱的笔数占全部笔数的比例。胜率低也可能赚钱（少数几笔赚得很多），所以要和平均每笔一起看。"],
+    ["最大回撤", "账面资金从最高点往下掉得最多的一次。它告诉你最难受的时候要扛多大的亏损。"],
+    ["样本少", "成交不到 30 笔。次数太少时，结果好坏很可能只是运气，不能当结论。"],
+    ["一直持有", "什么都不做，买入后一直拿着。任何策略都要和它比，比不过就没有意义。"],
+    ["锚点", "不花钱的跟踪。从某一天开始记账：如果真按某套规则买卖，到现在赚了还是亏了。"],
+  ]],
+  ["下单和风险", [
+    ["模拟账户 / 真实账户", "模拟账户用的是假钱，规则和真实市场一样，用来练习。真实账户用真钱，本程序默认锁住，要输入交易密码才能打开。"],
+    ["止损", "事先定好的认错价。跌到这里就卖，把亏损限制在能接受的范围里。"],
+    ["仓位", "这一笔买多少。本程序的建议数量按「万一止损，亏掉的大约是总资产的 1%」来算。"],
+    ["限价 / 市价", "限价 = 只在你给的价格或更好的价格成交，可能买不到。市价 = 马上按当时的价格成交，价格可能比你看到的差一点。"],
+    ["滑点", "实际成交价和你看到的价格之间的差。买得急、成交量小的时候差得更多。"],
+    ["自动规则", "让程序按某个策略的信号自己下单。默认只在模拟账户里运行。"],
+    ["当日亏损上限", "一天最多允许亏多少。亏到这条线，所有自动交易马上关掉，等你手动恢复。不设就不会自动交易。"],
+    ["急停", "左下角的红色按钮。一按就关掉全部自动交易，并撤掉程序挂出去还没成交的订单。"],
+    ["期权（认购 / 认沽）", "一份合约。认购 = 以后能按约定价格买入的权利，看涨时用。认沽 = 以后能按约定价格卖出的权利，可以当成给股票买的保险。买期权最多亏掉付出去的权利金。"],
+    ["OpenD", "富途提供的一个小程序。行情、自选和下单都要经过它，所以要先打开并登录，这个网站才有数据。"],
+  ]],
+];
 MV.pages.library = async (view, params) => {
   const lib = await MV.library();
   const sid = params.get("s");
@@ -7,7 +44,7 @@ MV.pages.library = async (view, params) => {
   view.innerHTML = `
     <div class="page-head"><div><h1>策略库</h1><div class="sub">点开任意一个策略，会用你本地已有的一只股票，一笔一笔讲它为什么买、为什么卖。</div></div>
       <span class="grow"></span>
-      <div class="seg" id="libTabs"><button data-t="strategies">策略</button><button data-t="indicators">指标</button><button data-t="states">走势判断</button></div></div>
+      <div class="seg" id="libTabs"><button data-t="strategies">策略</button><button data-t="indicators">指标</button><button data-t="states">走势判断</button><button data-t="words">名词解释</button></div></div>
     <div id="libBody"></div>`;
   MV.$$("#libTabs button").forEach((b) => {
     b.classList.toggle("on", b.dataset.t === tab);
@@ -19,6 +56,11 @@ MV.pages.library = async (view, params) => {
       ${lib.indicators.map((d) => `<tr><td><b>${MV.esc(d.name)}</b></td><td class="muted">${MV.esc(d.group)}</td><td class="mono small">${MV.esc(d.params)}</td>
         <td class="wrap small" style="min-width:220px">${MV.esc(d.formula)}</td><td class="wrap small" style="min-width:220px">${MV.esc(d.use)}</td><td class="wrap small amber" style="min-width:180px">${MV.esc(d.fails)}</td></tr>`).join("")}
       </tbody></table></div></section>`;
+    return;
+  }
+  if (tab === "words") {
+    body.innerHTML = WORDS.map(([title, list]) => `<h3 style="margin:6px 0 10px">${title}</h3>
+      <div class="strategy-cards" style="margin-bottom:18px">${list.map(([word, text]) => `<section class="card"><b>${word}</b><p class="help" style="margin-top:6px;color:var(--text-2)">${text}</p></section>`).join("")}</div>`).join("");
     return;
   }
   if (tab === "states") {

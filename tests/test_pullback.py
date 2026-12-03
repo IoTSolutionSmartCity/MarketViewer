@@ -55,3 +55,16 @@ def test_turns_explain_themselves_with_prices():
     turns = annotate(frame)["turns"]
     assert turns
     assert all(turn.get("why") and any(ch.isdigit() for ch in turn["why"]) for turn in turns)
+
+
+def test_plan_says_why_there_is_nothing_to_buy_when_one_lot_is_too_big():
+    from app.options import build_structures
+
+    none = {"ok": False, "contracts": []}
+    big = build_structures("HK.00700", 800.0, 30.0, 100_000, 100, 0, none)
+    assert [item["id"] for item in big] == ["cash_wait"]
+    assert "一手" in big[0]["note"]
+    small = build_structures("US.NVDA", 100.0, 4.0, 100_000, 1, 0, none)
+    assert [item["id"] for item in small] == ["stock_only", "cash_wait"]
+    assert small[-1]["note"] == ""
+    assert small[0]["shares"] * 100.0 <= 100_000 * 0.20

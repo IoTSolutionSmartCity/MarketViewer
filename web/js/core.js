@@ -159,7 +159,7 @@ MV.searchBox = (root, onPick, extra) => {
       root.appendChild(box);
     }
     if (!items.length) {
-      box.innerHTML = `<div class="result muted">没有找到。可以直接输入代码，例如 HK.00700 或 US.AAPL，再按回车。</div>`;
+      box.innerHTML = `<div class="result muted">没有找到。输入带市场的完整代码再按回车，例如 HK.00700 或 US.AAPL。</div>`;
       return;
     }
     box.innerHTML = items.map((item, i) => `
@@ -202,7 +202,7 @@ MV.searchBox = (root, onPick, extra) => {
     if (event.key === "Escape") close();
     if (event.key === "Enter") {
       if (box && items[active]) pick(items[active]);
-      else if (input.value.trim()) pick({ code: input.value.trim().toUpperCase(), name: "" });
+      else if (/^[A-Za-z]{2,}\.[\w.-]+$/.test(input.value.trim())) pick({ code: input.value.trim().toUpperCase(), name: "" });
     }
   });
   input.addEventListener("blur", () => setTimeout(close, 120));

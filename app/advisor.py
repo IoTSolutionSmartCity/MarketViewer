@@ -341,7 +341,8 @@ def rule_plan(ctx: dict) -> dict:
         "structure": {"id": sid, "why": STRUCTURE_FIT[sid], "hedge_logic": _hedge_text(structure)},
         "position": {"level": level, "why": f"方向{DIRECTIONS[direction]}、把握{CONFIDENCE[confidence]}"},
         "execution": {
-            "entry": "按择时方案的下一个买入信号进场" if primary else "等出现明确信号",
+            "entry": ("现在不买。等方向变清楚、买卖规则给出买入信号再考虑" if sid == "cash_wait"
+                      else "按择时方案的下一个买入信号进场" if primary else "等出现明确信号"),
             "stop": f"{stop:.3f}（约 2 倍 ATR）",
             "take_profit": f"先看 20 根高点 {ctx['resistance']:.3f}",
             "invalidation": [f"收盘跌破 20 根低点 {ctx['support']:.3f}"],

@@ -12,6 +12,7 @@ MV.pages.dash = async (view) => {
     <div class="page-head">
       <div><h1>总览</h1><div class="sub">搜索或点选股票进入个股页；左边是正在监控的股票，右边从富途自选里挑选并下载K线。</div></div>
     </div>
+    <div id="steps"></div>
     <div class="search big" id="dashSearch" style="margin-bottom:16px"><input placeholder="搜索任意股票：700 / HK.00700 / AAPL / 腾讯 —— 回车直接打开" autocomplete="off"></div>
     <div class="kpis" id="kpis">${MV.loading()}</div>
     <div class="grid cols-dash">
@@ -23,7 +24,7 @@ MV.pages.dash = async (view) => {
         </section>
         <section class="card" id="briefCard" hidden><div class="card-head"><h2>AI 简报</h2></div><pre class="text ai-text" id="briefText"></pre></section>
         <section class="card flush">
-          <div class="card-head"><h2>锚点</h2><span class="sub">从加锚点那根K线开始，假设按该方案操作，到现在赚了多少</span></div>
+          <div class="card-head"><h2>锚点</h2><span class="sub">不花钱的跟踪：从加锚点那天开始，假设按该方案操作，到现在赚了多少</span></div>
           <div id="anchors" class="table-wrap"></div>
         </section>
         <section class="card flush">
@@ -187,7 +188,7 @@ MV.pages.dash = async (view) => {
     const act = data.active;
     MV.$("#progTask").textContent = data.error ? `出错：${data.error}` : act
       ? `正在下载 ${act.code} 的${act.phase === "1d" ? "日线" : act.phase === "1m" ? "1分钟线" : "更早的1分钟历史"}，已收到 ${act.rows || 0} 根`
-      : data.total ? (data.done === data.total ? "全部下载完成，之后每隔一段时间自动更新。" : "排队中…") : "还没有监控的股票。在右下勾选后点「监控并下载K线」。";
+      : data.total ? (data.done === data.total ? "全部下载完成，之后每隔一段时间自动更新。" : MV.state.status && !MV.state.status.connected ? "还没连接 OpenD，连上之后才会开始下载。" : "排队中…") : "还没有监控的股票。在下面勾选后点「监控并下载K线」。";
     MV.$("#progList").innerHTML = data.items.map((item) => {
       const [label, color] = STATUS[item.status];
       const width = item.status === "done" ? 100 : item.status === "downloading" ? (item.phase === "1d" ? 30 : 70) : 0;
@@ -204,28 +205,43 @@ MV.pages.dash = async (view) => {
     try { data = await MV.api("/api/overview"); } catch (error) { MV.note(error.message); return; }
     if (!MV.$("#kpis")) return;
     const t = data.trading || {};
-    const total = (data.funds || []).reduce((sum, f) => sum + (Number(f.total_assets) || 0), 0);
-    const pl = (data.positions || []).reduce((sum, p) => sum + (Number(p.today_pl_val) || 0), 0);
+    const byCurrency = (list, field) => {
+      const sums = {};
+      for (const item of list || []) sums[item.currency || ""] = (sums[item.currency || ""] || 0) + (Number(item[field]) || 0);
+      return Object.entries(sums);
+    };
+    const money = (list, field, colored) => byCurrency(list, field).map(([cur, v]) =>
+      `<span class="${colored ? MV.cls(v) : ""}">${MV.num(v, 0)}</span>${cur ? ` <span class="muted" style="font-size:12px">${MV.esc(cur)}</span>` : ""}`).join("<br>");
+    const steps = [
+      [data.connected, "连接富途 OpenD", "行情、自选和模拟账户都从它来。", "#/connect", "去连接"],
+      [data.rows.length > 0, "选股票并下载K线", "在右边「富途自选」里打勾，点「监控并下载K线」；或者用搜索框找一只。", "", ""],
+      [false, "点一只股票看分析", "个股页先用大白话说现在怎么样，再给买卖规则和止损。", "", ""],
+      [false, "先在模拟账户里试", "模拟器里看哪套规则在历史上有效，再接到模拟交易。不花真钱。", "#/lab", "打开模拟器"],
+    ];
+    MV.$("#steps").innerHTML = data.connected && data.rows.length ? "" : `<section class="card glow" style="margin-bottom:16px">
+      <div class="card-head"><h2>第一次用？按这四步来</h2></div>
+      <ol class="steps">${steps.map(([done, title, text, href, link]) => `<li class="${done ? "done" : ""}"><b>${done ? "✓ " : ""}${title}</b><span>${text}${href ? ` <a href="${href}">${link} →</a>` : ""}</span></li>`).join("")}</ol></section>`;
     const holdN = (data.positions || []).filter((p) => Number(p.qty) > 0).length;
     const anchorPl = (data.anchors || []).map((a) => a.perf && a.perf.ret).filter((v) => v !== null && v !== undefined);
     MV.$("#kpis").innerHTML = `
       <div class="kpi"><div class="label">账户</div><div class="value" style="font-size:16px;margin-top:6px">${MV.envTag(t.env)} ${MV.assetTag(t.asset)}</div><div class="hint">${(t.accounts || []).length} 个账户 · 按市场自动选</div></div>
-      <div class="kpi"><div class="label">总资产（${t.env === "REAL" ? "真实" : "模拟"}）</div><div class="value">${data.funds && data.funds.length ? MV.num(total, 0) : "—"}</div><div class="hint">${data.connected ? "各市场账户合计" : "未连接"}</div></div>
-      <div class="kpi"><div class="label">今日盈亏</div><div class="value ${MV.cls(pl)}">${data.positions && data.positions.length ? MV.num(pl, 0) : "—"}</div><div class="hint">${holdN} 个持仓</div></div>
+      <div class="kpi"><div class="label">总资产（${t.env === "REAL" ? "真实" : "模拟"}）</div><div class="value">${data.funds && data.funds.length ? money(data.funds, "total_assets") : "—"}</div><div class="hint">${data.connected ? "各市场账户合计，不同货币分开算" : "未连接"}</div></div>
+      <div class="kpi"><div class="label">今日盈亏</div><div class="value">${data.positions && data.positions.length ? money(data.positions, "today_pl_val", true) : "—"}</div><div class="hint">${holdN} 个持仓</div></div>
       <div class="kpi"><div class="label">监控</div><div class="value">${data.rows.length}</div><div class="hint">只股票</div></div>
-      <div class="kpi"><div class="label">锚点</div><div class="value">${(data.anchors || []).length}</div><div class="hint">${anchorPl.length ? `平均 ${MV.pct(anchorPl.reduce((a, b) => a + b, 0) / anchorPl.length)}` : "还没有"}</div></div>`;
-    MV.$("#monSub").textContent = data.quote_error ? `行情：${data.quote_error}` : "点一行打开个股页";
+      <div class="kpi"><div class="label" data-tip="锚点 = 不花钱的跟踪。从某一天开始记账：如果真按某套规则买卖，到现在赚了还是亏了。">锚点 ⓘ</div><div class="value">${(data.anchors || []).length}</div><div class="hint">${anchorPl.length ? `平均 ${MV.pct(anchorPl.reduce((a, b) => a + b, 0) / anchorPl.length)}` : "还没有"}</div></div>`;
+    MV.$("#monSub").textContent = data.quote_error ? `行情：${data.quote_error}` : data.fit_error ? `计算出错：${data.fit_error}` : data.fit_pending ? `还有 ${data.fit_pending} 只在计算走势和策略…` : "点一行打开个股页";
+    if (data.fit_pending) setTimeout(() => { if (MV.state.page === "dash" && MV.$("#kpis")) loadOverview(); }, 4000);
     MV.$("#monitor").innerHTML = data.rows.length ? `<table><thead><tr>
         <th>股票</th><th>近30根</th><th class="num">最新</th><th class="num">涨跌</th>
-        <th data-tip="按 ADX、均线和布林带宽判断的当前走势。">走势</th>
-        <th data-tip="在当前走势下，历史回测里期望值最高的策略。">更贴的策略</th>
-        <th data-tip="该策略在上一根完成的K线上给出的信号。">信号</th><th>时段</th><th>更新</th></tr></thead><tbody>
+        <th data-tip="现在是在涨、在跌、来回震荡，还是波动很小在蓄力。按日线判断。">走势 ⓘ</th>
+        <th data-tip="在现在这种走势下，历史上平均每笔赚得最多的一套买卖规则。">更贴的策略 ⓘ</th>
+        <th data-tip="这套规则在上一根走完的日线上说的是买、卖，还是不动（观望）。大多数日子都是观望。">信号 ⓘ</th><th data-tip="交易所现在是开盘、午休还是收盘。">时段</th><th data-tip="本地K线上次更新的时间。">更新</th></tr></thead><tbody>
       ${data.rows.map((r) => `<tr class="click" data-code="${MV.esc(r.code)}">
         <td><span class="code-cell mono">${MV.esc(r.code)}</span> <span class="name-cell">${MV.esc(r.name)}</span> ${r.holding ? `<span class="tag amber">持仓</span>` : ""}</td>
         <td>${MV.spark(r.spark)}</td>
         <td class="num">${MV.num(r.last, 3)}</td>
         <td class="num ${MV.cls(r.change)}">${MV.pct(r.change)}</td>
-        <td>${MV.stateTag(r.state)}</td>
+        <td>${r.state ? MV.stateTag(r.state) : `<span class="muted">${r.last === null || r.last === undefined ? "还没有K线" : "K线不够或在计算"}</span>`}</td>
         <td>${MV.esc(r.strategy_name || "—")}${r.too_few ? ` <span class="tag" data-tip="成交少于 30 笔，结论不可靠。">样本少</span>` : ""}</td>
         <td><span class="tag ${r.signal === "买入" ? "up" : r.signal === "卖出" ? "down" : ""}">${MV.esc(r.signal || "—")}</span></td>
         <td class="muted">${MV.esc(r.session || "")}</td>
@@ -293,7 +309,7 @@ MV.wireAnchors = (root, reload) => {
     try {
       const data = await MV.api("/api/anchors/simulate", { body: { id: Number(btn.dataset.sim), buy_now: buyNow } });
       MV.toast(data.order ? "已在模拟账户下单，并开启自动规则" : "已开启模拟账户自动规则");
-      MV.toast("提示：自动交易需要在交易页先设置「当日亏损上限」才会运行。");
+      if (data.note) MV.toast(data.note, true);
     } catch (error) { MV.toast(error.message, true); }
   });
 };

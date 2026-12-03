@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -372,6 +373,8 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
             code = str(item.get("code") or "").strip()
             if not code:
                 continue
+            if not re.match(r"^[A-Za-z]{2,}\.[\w.\-]+$", code):
+                raise ValueError(f"「{code}」不是股票代码。代码要带市场，例如 HK.00700 或 US.AAPL")
             store.upsert_stock(
                 code,
                 item.get("name"),
@@ -388,15 +391,22 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
     def overview():
         monitored = store.stocks(monitored_only=True)
         fit_error = ""
-        for stock in monitored:
-            bounds = store.bounds(stock["code"], "1d")
-            missing = (stock["code"], "1d") not in LAST_STATE or not store.fit(stock["code"], "1d")
-            if (bounds.get("n") or 0) >= 80 and missing:
-                try:
-                    compute_fit(store, stock["code"], "1d", costs(), int(stock.get("lot_size") or 0))
-                except Exception as exc:
-                    fit_error = str(exc)
+        todo = [
+            stock for stock in monitored
+            if (store.bounds(stock["code"], "1d").get("n") or 0) >= 80
+            and ((stock["code"], "1d") not in LAST_STATE or not store.fit(stock["code"], "1d"))
+        ]
+        fitted = 0
+        deadline = time.time() + 3
+        for stock in todo:
+            if fitted and time.time() > deadline:
                 break
+            try:
+                compute_fit(store, stock["code"], "1d", costs(), int(stock.get("lot_size") or 0))
+            except Exception as exc:
+                fit_error = str(exc)
+                break
+            fitted += 1
         quotes, sessions, quote_error = {}, {}, ""
         if client.connected and monitored:
             codes = [stock["code"] for stock in monitored]
@@ -439,6 +449,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
             "error": client.error,
             "quote_error": quote_error or fund_error,
             "fit_error": fit_error,
+            "fit_pending": 0 if fit_error else len(todo) - fitted,
             "rows": rows,
             "funds": funds,
             "positions": positions,
@@ -533,7 +544,8 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         order = None
         if body.get("buy_now"):
             order = trader.enter_now(anchor["code"], anchor["k"], spec_label(spec))
-        return dump({"ok": True, "order": order, "rules": store.rules()})
+        note = "" if float(config.data.get("daily_loss_limit") or 0) > 0 else "还要到交易页设置「当日亏损上限」，自动交易才会运行。"
+        return dump({"ok": True, "order": order, "rules": store.rules(), "note": note})
 
     @app.get("/api/orders")
     def order_log():

@@ -1,7 +1,7 @@
 /* 指标说明: a side drawer that explains an indicator family with the stock's own live numbers. */
 MV.guide = (() => {
   const LINE_FAMILY = {
-    sma5: "ma", sma10: "ma", sma20: "ma", sma60: "ma", ema20: "ma",
+    sma5: "ma", sma10: "ma", sma20: "ma", sma60: "ma", ema9: "ma", ema21: "ma", ema50: "ma", ema20: "ma",
     boll_mid: "boll", boll_up: "boll", boll_low: "boll",
     dif: "macd", dea: "macd", macd: "macd", rsi14: "rsi", k: "kdj", d: "kdj", j: "kdj",
     atr14: "atr", adx: "adx", obv: "obv", cmf: "cmf", vol_ratio: "vr",
@@ -100,10 +100,10 @@ MV.guide = (() => {
       const dif = c.v("dif"), dea = c.v("dea"), hist = c.v("macd"), hist0 = c.v("macd", c.i - 1);
       if (dif === null || dea === null) return [];
       const cross = crosses(c, "dif", "dea", 1, 1)[0];
-      let text = dif > dea ? "DIF 在 DEA 上方，短期动能向上" : "DIF 在 DEA 下方，短期动能向下";
-      if (cross) text = cross.kind === "gold" ? "今天金叉：DIF 上穿 DEA" : "今天死叉：DIF 下穿 DEA";
-      text += dif > 0 ? "；0 轴上方（中期偏多）" : "；0 轴下方（中期偏空）";
-      if (hist !== null && hist0 !== null) text += Math.abs(hist) > Math.abs(hist0) ? "，柱子变长" : "，柱子缩短";
+      let text = dif > dea ? "短期的力气向上（DIF 在 DEA 上方）" : "短期的力气向下（DIF 在 DEA 下方）";
+      if (cross) text = cross.kind === "gold" ? "今天金叉：短期的力气刚由弱转强" : "今天死叉：短期的力气刚由强转弱";
+      text += dif > 0 ? "；中期偏强（0 轴上方）" : "；中期偏弱（0 轴下方）";
+      if (hist !== null && hist0 !== null) text += Math.abs(hist) > Math.abs(hist0) ? "，力度在加大" : "，力度在减小";
       return [{ label: "MACD", value: `DIF ${f(dif, 3)} / DEA ${f(dea, 3)} / 柱 ${f(hist, 3)}`, text, tone: tone(dif > dea), event: cross ? (cross.kind === "gold" ? "MACD 金叉" : "MACD 死叉") : "" }];
     },
     body(c) {
@@ -141,7 +141,7 @@ MV.guide = (() => {
     brief(c) {
       const s20 = c.v("sma20"), s60 = c.v("sma60"), close = c.bar.close;
       if (s20 === null) return [];
-      const text = `${close > s20 ? "在 20 均线上方" : "在 20 均线下方"}${s60 !== null ? (close > s60 ? "、60 均线上方" : "、60 均线下方") : ""}${s60 !== null ? (s20 > s60 ? "；多头排列" : "；空头排列") : ""}`;
+      const text = `收盘价比最近 20 根的平均价${close > s20 ? "高" : "低"}${s60 !== null ? `，比 60 根的平均价${close > s60 ? "高" : "低"}` : ""}${s60 !== null ? (s20 > s60 ? "；短期平均价在长期之上（多头排列）" : "；短期平均价在长期之下（空头排列）") : ""}`;
       return [{ label: "均线", value: `MA20 ${f(s20, 3)}${s60 !== null ? ` / MA60 ${f(s60, 3)}` : ""}`, text, tone: tone(close > s20) }];
     },
     body(c) {
@@ -168,7 +168,7 @@ MV.guide = (() => {
       const up = c.v("boll_up"), low = c.v("boll_low");
       if (up === null || low === null || up === low) return [];
       const b = (c.bar.close - low) / (up - low);
-      const text = b > 1 ? "收在上轨外：很强或过热" : b < 0 ? "收在下轨外：很弱或超跌" : `带内位置 ${(b * 100).toFixed(0)}%`;
+      const text = b > 1 ? "冲出了近期价格区间的上边：很强，也可能过热" : b < 0 ? "跌出了近期价格区间的下边：很弱，也可能跌过头" : `在近期价格区间的 ${(b * 100).toFixed(0)}% 位置（0% 是下边，100% 是上边）`;
       return [{ label: "布林", value: `上 ${f(up, 3)} / 下 ${f(low, 3)}`, text, tone: b > 1 ? null : b < 0 ? null : tone(b >= 0.5) }];
     },
     body(c) {
@@ -194,7 +194,7 @@ MV.guide = (() => {
     brief(c) {
       const r = c.v("rsi14");
       if (r === null) return [];
-      const text = r >= 70 ? "超买（>70），涨得急" : r <= 30 ? "超卖（<30），跌得急" : r >= 50 ? "偏强（50-70）" : "偏弱（30-50）";
+      const text = r >= 70 ? "涨得太急，短期容易歇一歇（超买，高于 70）" : r <= 30 ? "跌得太急，短期容易反弹（超卖，低于 30）" : r >= 50 ? "偏强，没有过热（50 到 70 之间）" : "偏弱，没有跌过头（30 到 50 之间）";
       return [{ label: "RSI14", value: f(r, 1), text, tone: r >= 70 || r <= 30 ? null : tone(r >= 50), event: r >= 70 ? "RSI 超买" : r <= 30 ? "RSI 超卖" : "" }];
     },
     body(c) {
@@ -239,7 +239,7 @@ MV.guide = (() => {
     brief(c) {
       const a = c.v("adx");
       if (a === null) return [];
-      return [{ label: "ADX", value: f(a, 1), text: a > 25 ? "有明显趋势" : a < 20 ? "没有趋势，偏震荡" : "趋势不明显", tone: null }];
+      return [{ label: "ADX", value: f(a, 1), text: a > 25 ? "有明显的方向（高于 25），但它不说是涨还是跌" : a < 20 ? "没有方向，来回震荡（低于 20）" : "方向不明显（20 到 25 之间）", tone: null }];
     },
     body(c) {
       const a = c.v("adx");
@@ -258,7 +258,7 @@ MV.guide = (() => {
     brief(c) {
       const a = c.v("atr14");
       if (a === null) return [];
-      return [{ label: "ATR14", value: f(a, 3), text: `每天约 ${(a / c.bar.close * 100).toFixed(2)}% 波动；2 倍 ATR 止损 ≈ ${f(c.bar.close - 2 * a, 3)}`, tone: null }];
+      return [{ label: "ATR14", value: f(a, 3), text: `平时一根K线大约动 ${(a / c.bar.close * 100).toFixed(2)}%；止损参考放在 ${f(c.bar.close - 2 * a, 3)}（两倍波动之外）`, tone: null }];
     },
     body(c) {
       const a = c.v("atr14");
@@ -278,7 +278,7 @@ MV.guide = (() => {
       const r20 = c.vol20 ? (c.bar.volume || 0) / c.vol20 : null;
       if (vr === null && r20 === null) return [];
       const big = r20 !== null && r20 >= 2;
-      const text = r20 === null ? "" : r20 >= 2 ? "放巨量（≥ 20 日均量 2 倍）" : r20 >= 1.3 ? "放量" : r20 <= 0.7 ? "缩量" : "量能正常";
+      const text = r20 === null ? "" : r20 >= 2 ? "成交是平时的两倍以上（放巨量），有大事发生" : r20 >= 1.3 ? "成交比平时多（放量）" : r20 <= 0.7 ? "成交比平时少（缩量）" : "成交量和平时差不多";
       return [{ label: "成交量", value: `${MV.num(c.bar.volume, 0)}（${r20 === null ? "—" : r20.toFixed(2) + " 倍 20 日均量"}）`, text, tone: null, event: big ? "放巨量" : "" }];
     },
     body(c) {
@@ -316,7 +316,7 @@ MV.guide = (() => {
     brief(c) {
       const x = c.v("cmf");
       if (x === null) return [];
-      return [{ label: "CMF", value: f(x, 3), text: x > 0.1 ? "资金流入" : x < -0.1 ? "资金流出" : "资金中性", tone: Math.abs(x) < 0.05 ? null : tone(x > 0) }];
+      return [{ label: "CMF", value: f(x, 3), text: x > 0.1 ? "买的人更主动，钱在流入" : x < -0.1 ? "卖的人更主动，钱在流出" : "买卖力量差不多", tone: Math.abs(x) < 0.05 ? null : tone(x > 0) }];
     },
     body(c) {
       return `${mini(c, [{ name: "cmf", label: "CMF", color: "#ff9f68" }], { levels: [0.1, 0, -0.1] })}
@@ -331,7 +331,15 @@ MV.guide = (() => {
   F.state = {
     title: "走势状态（背景色）",
     lines: [],
-    brief(c) { return [{ label: "走势", value: MV.STATE_NAME[c.bar.state] || "—", text: "", tone: c.bar.state === "up" ? "up" : c.bar.state === "down" ? "down" : null }]; },
+    brief(c) {
+      const text = {
+        up: "一段时间以来高点和低点都在抬高，方向向上",
+        down: "一段时间以来高点和低点都在降低，方向向下",
+        range: "没有方向，在一个价格区间里来回",
+        squeeze: "最近波动特别小，像在蓄力，往哪边走还不知道",
+      }[c.bar.state] || "方向不清楚，几种信号对不上";
+      return [{ label: "走势", value: MV.STATE_NAME[c.bar.state] || "不明", text, tone: c.bar.state === "up" ? "up" : c.bar.state === "down" ? "down" : null }];
+    },
     body(c) {
       return `<div class="g-sec"><ul class="g-list">
           <li><b class="up">上涨趋势</b>：ADX &gt; 25，价格在 20、60 均线上方，高点低点都在抬高。适合趋势策略。</li>

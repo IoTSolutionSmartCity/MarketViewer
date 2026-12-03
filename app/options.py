@@ -316,6 +316,9 @@ def build_structures(code: str, price: float, atr: float, equity: float, lot: in
         legs = [_leg_stock(code, "SELL", half, price)]
         out.append(_finish("reduce_half", price, held - half, [], f"卖出 {half} 股，留 {held - half} 股", own=held - half,
                            floor=None, cap=None, breakeven=None, max_loss=None, sell_legs=legs))
+    too_big = not held and new_shares == 0
     out.append(_finish("cash_wait", price, 0, [], "不开新仓" if not held else "现有持仓不动，不加仓", own=held,
-                       floor=None, cap=None, breakeven=None, max_loss=0.0))
+                       floor=None, cap=None, breakeven=None, max_loss=0.0,
+                       note=(f"按总资产 {equity:,.0f} 算，买一手（{unit} 股）要 {unit * price:,.0f}，"
+                             f"超过了单只股票最多占 {MAX_STOCK_SHARE:.0%} 的上限，所以这里没有买入的选项。") if too_big else ""))
     return out

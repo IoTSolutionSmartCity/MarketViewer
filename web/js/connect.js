@@ -3,7 +3,7 @@ MV.pages.connect = async (view) => {
   const [cfg, status] = await Promise.all([MV.api("/api/config"), MV.api("/api/status")]);
   const t = status.trading;
   view.innerHTML = `
-    <div class="page-head"><div><h1>连接</h1><div class="sub">连上本机的富途 OpenD，然后选账户模式。账户号码不用选，下单时按股票所在市场自动匹配。</div></div></div>
+    <div class="page-head"><div><h1>连接</h1><div class="sub">先连上富途 OpenD，再选账户模式。默认用模拟账户，不花真钱。账户号码不用选，下单时按股票所在市场自动匹配。</div></div></div>
     <div class="grid cols-2">
       <section class="card">
         <div class="card-head"><h2>OpenD</h2><span class="grow"></span><span class="conn-pill"><span class="dot ${status.connected ? "on" : "off"}"></span>${status.connected ? "已连接" : "未连接"}</span></div>
@@ -19,6 +19,7 @@ MV.pages.connect = async (view) => {
           </details>
           <div class="row"><button class="primary" type="submit">${status.connected ? "重新连接" : "连接"}</button>${status.connected ? `<button type="button" id="disconnect">断开</button>` : ""}</div>
           <p class="small ${status.error || status.trade_error ? "amber" : "muted"}" id="connMsg" style="margin:0">${MV.esc(status.error || status.trade_error || "程序只监听 127.0.0.1，交易密码只留在内存里。")}</p>
+          ${status.connected ? `<p class="small" style="margin:0">已经连上了。下一步：<a href="#/dash">回总览挑股票并下载K线 →</a></p>` : `<p class="small muted" style="margin:0">OpenD 是富途的行情网关程序，要先在电脑上打开并登录富途账号，这里才连得上。默认端口 11111。</p>`}
         </form>
       </section>
       <section class="card">

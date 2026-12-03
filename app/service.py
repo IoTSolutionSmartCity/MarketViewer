@@ -14,7 +14,7 @@ from .backtest import DISCLAIMER, evaluate, lot_of, run_backtest
 from .indicators import CHART_LINES, DOCS, compute
 from .indicators import atr as atr_fn
 from .lab import plan_detail, run_lab
-from .plans import FILTERS, KIND_NAME, SignalBook, spec_id, spec_kind, spec_label, validate
+from .plans import FILTERS, KIND_NAME, SignalBook, all_specs, spec_id, spec_kind, spec_label, validate
 from .states import STATE_NAME, annotate
 from .strategies import BY_ID, STRATEGIES, get_strategy
 from .util import date_str
@@ -523,6 +523,7 @@ def library() -> dict:
         "lines": LINE_DOCS,
         "filters": FILTERS,
         "strategies": [item.public() for item in STRATEGIES],
+        "plan_count": len(all_specs()),
         "states": [
             {"id": "up", "name": "上涨趋势", "rule": "ADX 高于 25，收盘在 20 和 60 均线之上，并且高低点都在抬高"},
             {"id": "down", "name": "下跌趋势", "rule": "ADX 高于 25，收盘在两条均线之下，并且高低点都在降低"},

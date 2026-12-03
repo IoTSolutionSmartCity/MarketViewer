@@ -4,7 +4,7 @@ MV.pages.lab = async (view, params) => {
   const names = Object.fromEntries(lib.strategies.map((s) => [s.id, s.name]));
   const prog = await MV.api("/api/progress").catch(() => ({ items: [] }));
   const local = {
-    code: (params.get("code") || localStorage.getItem("mv-lab-code") || (prog.items[0] || {}).code || "").toUpperCase(),
+    code: (params.get("code") || localStorage.getItem("mv-lab-code") || (prog.items.find((i) => i.bars_1d >= 120) || prog.items[0] || {}).code || "").toUpperCase(),
     k: params.get("k") || localStorage.getItem("mv-lab-k") || "1d",
     start: localStorage.getItem("mv-lab-start") || "",
     end: "",
@@ -20,7 +20,7 @@ MV.pages.lab = async (view, params) => {
 
   view.innerHTML = `
     <div class="page-head">
-      <div><h1>模拟器</h1><div class="sub">选股票和日期后自动把 9 个策略、加过滤条件、A 进场 B 兜底、按走势切换等 135 个方案全部跑一遍。前 70% 用来排名，后 30% 用来检验，只有后段依然赚钱的才算这只股票的规律。</div></div>
+      <div><h1>模拟器</h1><div class="sub">用历史K线「假装交易」：选股票和日期后，自动把 ${lib.strategies.length} 个策略和它们的搭配（一共 ${lib.plan_count} 个方案）全部跑一遍，看哪个赚钱。<br>为了不被碰巧骗到，历史被切成两段：前 70% 用来挑方案，后 30% 方案没见过，用来检验。只有后段依然赚钱的才算数。</div></div>
     </div>
     <section class="card" style="margin-bottom:14px">
       <div class="row end">
@@ -49,7 +49,7 @@ MV.pages.lab = async (view, params) => {
     localStorage.setItem("mv-lab-k", local.k);
     localStorage.setItem("mv-lab-start", local.start);
     localStorage.setItem("mv-lab-cash", String(local.cash));
-    MV.$("#labBody").innerHTML = MV.loading(`正在 ${local.code} 上运行 135 个方案…`);
+    MV.$("#labBody").innerHTML = MV.loading(`正在 ${local.code} 上运行 ${lib.plan_count} 个方案…`);
     MV.$("#runInfo").textContent = "";
     try {
       const res = await MV.api("/api/lab", { body: { code: local.code, k: local.k, start: local.start, end: local.end, cash: local.cash } });
@@ -102,6 +102,7 @@ MV.pages.lab = async (view, params) => {
 
   const verdict = (row) => {
     if (row.score <= -1e8) return `<span class="tag bad" data-tip="前 70% 里成交少于 3 笔，没法判断。">笔数太少</span>`;
+    if (row.holds && (row.test.n || 0) < 3) return `<span class="tag amber" data-tip="后段是赚钱的，但只成交了 ${row.test.n} 笔，可能只是碰巧。证据不够。">后段赚钱 · 只有 ${row.test.n} 笔</span>`;
     if (row.holds && row.beats_hold) return `<span class="tag ok" data-tip="前段排名靠前，后段依然赚钱，而且跑赢一直持有。">后段有效 · 跑赢持有</span>`;
     if (row.holds) return `<span class="tag ok" data-tip="前段排名靠前，后段依然赚钱。">后段有效</span>`;
     if ((row.train.ret || 0) > 0) return `<span class="tag amber" data-tip="只在用来排名的前 70% 好看，后 30% 不赚钱。很可能是碰巧。">只在前段好看</span>`;
@@ -116,7 +117,7 @@ MV.pages.lab = async (view, params) => {
       <div class="kpis">
         <div class="kpi"><div class="label">区间</div><div class="value" style="font-size:14px;margin-top:6px">${MV.day(r.first_ts)} → ${MV.day(r.last_ts)}</div><div class="hint">${MV.num(r.n, 0)} 根${MV.esc(MV.KNAME[r.k])}</div></div>
         <div class="kpi"><div class="label" data-tip="分界点之前用来给方案排名，之后的K线方案从没见过，用来检验。">前 70% | 后 30% 分界 ⓘ</div><div class="value" style="font-size:16px;margin-top:4px">${MV.day(r.split_ts)}</div></div>
-        <div class="kpi"><div class="label">一直持有（前段 / 后段）</div><div class="value" style="font-size:17px"><span class="${MV.cls(r.hold.train)}">${MV.pct(r.hold.train, 1)}</span> / <span class="${MV.cls(r.hold.test)}">${MV.pct(r.hold.test, 1)}</span></div></div>
+        <div class="kpi"><div class="label" data-tip="什么都不做，买入后一直拿着的收益。方案要比它好才有意义。">一直持有（前段 / 后段）ⓘ</div><div class="value" style="font-size:17px"><span class="${MV.cls(r.hold.train)}">${MV.pct(r.hold.train, 1)}</span> / <span class="${MV.cls(r.hold.test)}">${MV.pct(r.hold.test, 1)}</span></div></div>
         <div class="kpi"><div class="label">后段依然赚钱</div><div class="value">${holdsN}<span class="muted" style="font-size:13px"> / ${r.ranking.length}</span></div></div>
         <div class="kpi"><div class="label">后段跑赢持有</div><div class="value">${beatN}</div></div>
       </div>
@@ -179,8 +180,8 @@ MV.pages.lab = async (view, params) => {
     const rows = r.ranking.filter((x) => local.tab === "all" || (local.tab === "holds" ? x.holds : x.kind === local.tab));
     const hold = r.hold.test;
     MV.$("#ranking").innerHTML = `<table><thead><tr><th>#</th><th>方案</th>
-      <th class="num" data-tip="前 70%（用来排名）的收益">前段收益</th><th class="num">前段回撤</th><th class="num">笔数</th>
-      <th class="num" data-tip="后 30%（方案没见过）的收益，这才是重点">后段收益</th><th class="num">胜率</th><th class="num">笔数</th>
+      <th class="num" data-tip="前 70%（用来排名）的收益">前段收益</th><th class="num" data-tip="最大回撤：账面资金从最高点往下掉得最多的一次。越小越安稳。">前段回撤 ⓘ</th><th class="num">笔数</th>
+      <th class="num" data-tip="后 30%（方案没见过）的收益，这才是重点">后段收益</th><th class="num" data-tip="赚钱的笔数占全部笔数的比例。胜率低也可能赚钱（少数几笔赚得多），所以要和收益一起看。">胜率 ⓘ</th><th class="num">笔数</th>
       <th class="num" data-tip="后段收益减去一直持有的收益">vs 持有</th><th>结论</th></tr></thead><tbody>
       ${rows.slice(0, local.shown).map((row) => `<tr class="click ${row.id === local.selected ? "sel" : ""}" data-id="${MV.esc(row.id)}">
         <td class="muted">${r.ranking.indexOf(row) + 1}</td>
@@ -292,6 +293,7 @@ MV.pages.lab = async (view, params) => {
         const buyNow = confirm("在模拟账户按这个方案自动交易。\n\n要不要现在就按最新收盘价买入？\n确定 = 现在买入；取消 = 等下一个买入信号");
         const res = await MV.api("/api/anchors/simulate", { body: { id: anchor.id, buy_now: buyNow } });
         MV.toast(res.order ? "已在模拟账户下单并开启自动规则" : "已开启模拟账户自动规则");
+        if (res.note) MV.toast(res.note, true);
       } catch (error) { MV.toast(error.message, true); }
     };
   };

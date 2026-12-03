@@ -6,23 +6,24 @@ MV.planPanel = (root, opts) => {
   const LEVEL = { standard: "标准仓位", light: "轻仓", none: "不开新仓" };
   const STEPS = [
     [0, "整理K线、指标和走势状态"], [2, "回测择时方案（前 70% 选、后 30% 验）"], [5, "读取期权到期日、期权链和报价"],
-    [9, "计算仓位结构、对冲成本和情景盈亏"], [12, "DeepSeek 正在分析（通常 1-2 分钟）"],
+    [9, "计算仓位结构、对冲成本和情景盈亏"],
   ];
+  if (MV.state.status && MV.state.status.ai_ready) STEPS.push([12, "AI 正在分析（通常 1-2 分钟）"]);
   let res = null;
   let planSel = null;
   let structSel = null;
   let timer = null;
 
-  const head = (extra = "") => `<div class="card-head"><h2>AI 投资方案</h2>
-    <span class="sub">择时策略 + 仓位结构（含期权对冲） + 执行计划</span><span class="grow"></span>${extra}</div>`;
+  const head = (extra = "") => `<div class="card-head"><h2>投资方案</h2>
+    <span class="sub">方向判断 + 买卖规则 + 买多少 + 怎么执行</span><span class="grow"></span>${extra}</div>`;
 
   const idle = () => {
     root.innerHTML = head() + `<div class="plan-empty">
-      <p>让 AI 读完这只股票的走势、成交量、波动率、135 个择时方案的回测、期权报价和你的持仓，给出：</p>
-      <ul><li>现在偏涨、偏跌还是震荡，把握多大</li><li>用哪个择时策略（可以在几个候选之间切换，买卖点会画到图上）</li>
-      <li>怎么建仓：只买正股，还是正股 + 认沽保护、领口、备兑，或者观望</li><li>止损、目标、什么情况说明判断错了</li></ul>
-      <button class="primary" id="planGo">✦ 生成 AI 投资方案</button>
-      <span class="small muted">${MV.state.status && MV.state.status.ai_ready ? "使用设置页里的 AI 模型" : "还没设置 AI，会先给出程序规则方案"}</span></div>`;
+      <p>把这只股票的走势、成交量、波动、全部买卖方案的历史测试、期权报价和你的持仓放在一起，给出一份完整的做法：</p>
+      <ul><li>现在偏涨、偏跌还是来回震荡，把握多大</li><li>按哪套买卖规则操作（可以在几个候选之间切换，买卖点会画到图上）</li>
+      <li>买多少、怎么买：只买股票，还是再加一份期权当保险，或者先不动</li><li>亏到哪里要卖、涨到哪里可以卖、出现什么情况说明判断错了</li></ul>
+      <button class="primary" id="planGo">✦ 生成投资方案</button>
+      <span class="small muted">${MV.state.status && MV.state.status.ai_ready ? "使用设置页里的 AI 模型" : "还没设置 AI，会按程序里的固定规则给方案。<a href='#/settings'>去设置 AI</a>"}</span></div>`;
     MV.$("#planGo", root).onclick = run;
   };
 
@@ -31,7 +32,7 @@ MV.planPanel = (root, opts) => {
     const paint = () => {
       const sec = (Date.now() - started) / 1000;
       const box = MV.$("#planSteps", root);
-      if (!box) return;
+      if (!box || !document.body.contains(root)) { clearInterval(timer); return; }
       box.innerHTML = STEPS.map(([at, text], i) => {
         const next = STEPS[i + 1] ? STEPS[i + 1][0] : Infinity;
         const cls = sec >= next ? "done" : sec >= at ? "now" : "";
@@ -41,7 +42,7 @@ MV.planPanel = (root, opts) => {
     root.innerHTML = head() + `<ol class="plan-steps" id="planSteps"></ol>`;
     paint();
     clearInterval(timer);
-    timer = MV.every(paint, 500);
+    timer = setInterval(paint, 500);
   };
 
   const run = async () => {
@@ -124,9 +125,9 @@ MV.planPanel = (root, opts) => {
     }
     const t = p.test || {};
     box.innerHTML = `<div class="pl-stats">
-        <div><span class="k">后 30% 收益</span><b class="${MV.cls(t.ret)}">${MV.pct(t.ret, 1)}</b></div>
+        <div><span class="k" data-tip="把历史分成两段：前 70% 用来挑规则，后 30% 规则没见过，用来检验。后 30% 还赚钱才值得信。">后 30% 收益 ⓘ</span><b class="${MV.cls(t.ret)}">${MV.pct(t.ret, 1)}</b></div>
         <div><span class="k">笔数 / 胜率</span><b>${MV.num(t.n, 0)} / ${MV.pct(t.win_rate, 0, false)}</b></div>
-        <div><span class="k">最大回撤</span><b class="down">${MV.pct(t.max_dd, 1, false)}</b></div>
+        <div><span class="k" data-tip="照这套规则做，账面资金从最高点往下掉得最多的一次。越小越安稳。">最大回撤 ⓘ</span><b class="down">${MV.pct(t.max_dd, 1, false)}</b></div>
         <div><span class="k">前 70% 收益</span><b class="${MV.cls(p.train && p.train.ret)}">${MV.pct(p.train && p.train.ret, 1)}</b></div>
         <div><span class="k">现在</span><b class="${p.open ? "up" : ""}">${MV.esc(p.now)}</b></div>
       </div>
@@ -189,13 +190,13 @@ MV.planPanel = (root, opts) => {
         </div>
       </div>
       <div class="grid cols-2 plan-two">
-        <div class="pv-box"><h3>多空证据</h3>
+        <div class="pv-box"><h3 data-tip="绿色是支持上涨的理由，红色是支持下跌的理由。哪边多、哪边硬，方向就偏哪边。">看涨和看跌的理由 ⓘ</h3>
           <ul class="pv-list">${(mv.bull_points || []).map((x) => `<li class="bull">${MV.esc(x)}</li>`).join("")}${(mv.bear_points || []).map((x) => `<li class="bear">${MV.esc(x)}</li>`).join("")}</ul></div>
         <div class="pv-box"><h3>成交量与波动 <span class="tag ${/上涨/.test(plan.volume_view.verdict) ? "up" : /下跌|背离/.test(plan.volume_view.verdict) ? "down" : ""}">${MV.esc(plan.volume_view.verdict)}</span></h3>
           <p class="small">${MV.esc(plan.volume_view.detail)}</p>
           <ul class="pv-list plain">${ctx.volume.lines.slice(1, 4).map((x) => `<li>${MV.esc(x)}</li>`).join("")}${ctx.volatility.lines.slice(0, 2).map((x) => `<li>${MV.esc(x)}</li>`).join("")}</ul></div>
       </div>
-      <div class="pv-box"><h3>择时策略 <span class="small muted">点一下切换，图上的买卖点跟着变</span></h3>
+      <div class="pv-box"><h3>买卖规则 <span class="small muted">什么时候买、什么时候卖。点一下切换，图上的买卖点跟着变</span></h3>
         <div class="pl-tabs">
           ${order.map((id) => {
             const p = byId[id];
@@ -207,7 +208,7 @@ MV.planPanel = (root, opts) => {
         </div>
         <div id="plDetail"></div>
       </div>
-      <div class="pv-box"><h3>仓位结构 <span class="small muted">按${MV.esc(acct.label || "估算资金")}、总资产 ${MV.num(acct.equity, 0)} ${MV.esc(ctx.currency)} 计算${ctx.holding ? `；已持有 ${MV.num(ctx.holding, 0)} 股` : "；目前未持有"}</span></h3>
+      <div class="pv-box"><h3>买多少、怎么买 <span class="small muted">按${MV.esc(acct.label || "估算资金")}、总资产 ${MV.num(acct.equity, 0)} ${MV.esc(ctx.currency)} 计算${ctx.holding ? `；已持有 ${MV.num(ctx.holding, 0)} 股` : "；目前未持有"}</span></h3>
         ${ctx.options.ok ? "" : `<p class="small amber">期权：${MV.esc(ctx.options.note)}</p>`}
         <div class="sx-tabs">${ctx.structures.map((s) => `<button class="sx-tab" data-id="${s.id}">${s.id === plan.structure.id ? "★ " : ""}${MV.esc(s.name)}</button>`).join("")}</div>
         <div class="sx-detail" id="sxDetail"></div>

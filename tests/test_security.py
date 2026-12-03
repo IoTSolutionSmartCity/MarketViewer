@@ -4,6 +4,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.plans import all_specs
+from app.strategies import BY_ID
 
 
 def _client(tmp_path):
@@ -46,7 +48,11 @@ def test_host_origin_and_secret_handling(tmp_path):
         library = client.get("/api/library")
         assert library.status_code == 200
         assert len(library.json()["indicators"]) == 21
-        assert len(library.json()["strategies"]) == 9
+        assert len(library.json()["strategies"]) == len(BY_ID)
+        assert library.json()["plan_count"] == len(all_specs())
+        assert client.post("/api/monitor", json={"items": [{"code": "腾讯"}]}).status_code == 400
+        assert client.post("/api/monitor", json={"items": [{"code": "HK.00700"}]}).status_code == 200
+        assert client.get("/api/overview").json()["fit_pending"] == 0
 
 
 def test_only_the_futu_module_imports_futu():

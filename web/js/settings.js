@@ -4,7 +4,7 @@ MV.pages.settings = async (view, params) => {
   const prog = await MV.api("/api/progress").catch(() => ({ items: [] }));
   const costs = cfg.costs || {};
   const field = (key, label) => `<label class="field">${MV.esc(label)}<input name="cost_${key}" type="number" step="any" value="${MV.esc(costs[key])}"></label>`;
-  const promptCode = (params.get("prompt") || (prog.items[0] || {}).code || "").toUpperCase();
+  const promptCode = (params.get("prompt") || (prog.items.find((i) => i.bars_1d >= 30) || {}).code || "").toUpperCase();
   view.innerHTML = `
     <div class="page-head"><div><h1>设置</h1></div></div>
     <div class="grid cols-2" style="align-items:start">
@@ -42,7 +42,7 @@ MV.pages.settings = async (view, params) => {
           <select id="promptCode">${prog.items.map((i) => `<option value="${MV.esc(i.code)}">${MV.esc(i.code)} ${MV.esc(i.name)}</option>`).join("")}</select>
           <button class="sm" id="copyPrompt">复制</button></div>
         <p class="help">这就是「AI 总结」发出去的全部内容：规则、带含义的数据、一步一步的思考顺序、固定的输出格式。能力弱的模型也能照着答。可以复制到任何聊天 AI 里使用。</p>
-        <textarea class="prompt-box" id="promptBox" readonly style="margin-top:10px">${prog.items.length ? "加载中…" : "先在总览监控一只股票并下载K线，这里会生成它的提示词。"}</textarea>
+        <textarea class="prompt-box" id="promptBox" readonly style="margin-top:10px">${promptCode ? "加载中…" : "先在总览监控一只股票并下载K线，这里会生成它的提示词。"}</textarea>
       </section>
     </div>`;
 
@@ -56,6 +56,7 @@ MV.pages.settings = async (view, params) => {
       update_interval_minutes: Number(f.get("update_interval_minutes")), up_is_red: f.get("up_is_red") === "on", costs: costsOut,
     } });
     MV.applyColor(f.get("up_is_red") === "on");
+    MV.api("/api/status").then(MV.paintStatus).catch(() => {});
     MV.toast("设置已保存");
   };
   const sel = MV.$("#promptCode");
