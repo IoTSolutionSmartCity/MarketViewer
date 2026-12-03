@@ -121,7 +121,7 @@ SNAPSHOT = [
 
 
 def build_prompt(store, code: str, k: str = "1d", lab: dict | None = None,
-                 anchors: list[dict] | None = None) -> dict:
+                 anchors: list[dict] | None = None, choices: bool = True) -> dict:
     meta = store.stock(code) or {"name": code}
     rows = store.candles(code, k)[-600:]
     allowed = [item.id for item in STRATEGIES]
@@ -214,11 +214,12 @@ def build_prompt(store, code: str, k: str = "1d", lab: dict | None = None,
             lines.append(
                 f"- {anchor.get('label')}，从 {date_str(anchor['start_ts'])} 开始，到现在 {_fmt((perf.get('ret') or 0) * 100)}%"
             )
-    lines.append("")
-    lines.append("【可选策略】（推荐时只能原样抄写 ID）")
-    for item in STRATEGIES:
-        lines.append(f"{item.id}：{item.name}（{item.group}）——{item.summary}")
-    lines.append("wait：证据不够或互相矛盾，先观望")
+    if choices:
+        lines.append("")
+        lines.append("【可选策略】（推荐时只能原样抄写 ID）")
+        for item in STRATEGIES:
+            lines.append(f"{item.id}：{item.name}（{item.group}）——{item.summary}")
+        lines.append("wait：证据不够或互相矛盾，先观望")
     data = "\n".join(lines)
     user = "【资料】\n" + data + "\n\n" + STEPS + "\n\n" + OUTPUT_FORMAT
     return {
@@ -228,6 +229,7 @@ def build_prompt(store, code: str, k: str = "1d", lab: dict | None = None,
         "full": SYSTEM_PROMPT + "\n\n" + user,
         "allowed": allowed,
         "state": state,
+        "data": data,
     }
 
 

@@ -288,6 +288,20 @@ tr.dim td { color: var(--muted); }
 /* turning points */
 .turns { max-height: 420px; overflow-y: auto; }
 .turn { display: grid; grid-template-columns: 84px 1fr; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 12px; }
+.turn.on { background: #241c0c; }
+.turn-explain, .turn-callout { font-size: 12.5px; line-height: 1.55; }
+.turn-explain { margin: 10px 14px 0; padding: 10px 12px; border: 1px solid #5b4615; border-radius: 8px; background: #1a160d; }
+.turn-explain .k, .turn-callout b { color: var(--amber); font-weight: 600; }
+.turn-explain p, .turn-callout p { margin: 6px 0 0; }
+.turn-callout {
+  position: absolute; right: 72px; top: 8px; z-index: 4; max-width: 280px;
+  padding: 8px 10px; border: 1px solid #5b4615; border-radius: 8px; background: rgba(18, 14, 8, 0.92);
+}
+.checks { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.checks li { color: var(--muted); }
+.checks li.ok { color: var(--text); }
+.pull-now { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.pull-table { width: 100%; margin-top: 10px; }
 .turn:hover { background: var(--bg-3); }
 .turn .when { font-family: var(--mono); color: var(--muted); }
 .turn.major .when { color: var(--amber); }

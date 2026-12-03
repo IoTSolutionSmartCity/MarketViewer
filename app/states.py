@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .indicators import compute
+from .util import date_str
 
 STATE_NAME = {
     "up": "上涨趋势",
@@ -101,7 +102,10 @@ def annotate(df: pd.DataFrame, ind: dict | None = None) -> dict:
     last_low = None
     last_high = None
 
-    def add(index: int, kind: str, text: str) -> None:
+    def price(value, digits: int = 3) -> str:
+        return f"{float(value):.{digits}f}" if _finite(value) else "无"
+
+    def add(index: int, kind: str, text: str, why: str) -> None:
         if index < 30:
             return
         turns.append({
@@ -109,11 +113,17 @@ def annotate(df: pd.DataFrame, ind: dict | None = None) -> dict:
             "ts": int(df["ts"].iloc[index]),
             "kind": kind,
             "text": text,
+            "why": why,
         })
 
     for i in range(len(df)):
         if i > 0 and labels[i] != labels[i - 1]:
-            add(i, "state", f"状态从{STATE_NAME[labels[i - 1]]}变为{STATE_NAME[labels[i]]}")
+            add(
+                i, "state", f"状态从{STATE_NAME[labels[i - 1]]}变为{STATE_NAME[labels[i]]}",
+                f"这根收盘 {price(close_v[i])}。ADX {price(adx_values[i], 1)}，"
+                f"20 均线 {price(sma20.iloc[i])}，60 均线 {price(sma60.iloc[i])}。"
+                f"上一根还是「{STATE_NAME[labels[i - 1]]}」。",
+            )
         swing = confirmed[i]
         if swing:
             swings.append(swing)
@@ -124,34 +134,58 @@ def annotate(df: pd.DataFrame, ind: dict | None = None) -> dict:
             if len(swings) >= 3:
                 first, mid, last = swings[-3], swings[-2], swings[-1]
                 if first[0] == "H" and mid[0] == "L" and last[0] == "H" and last[2] < first[2]:
-                    armed = ("down", mid[2], i)
+                    armed = ("down", mid[2], i, first[2], last[2])
                 if first[0] == "L" and mid[0] == "H" and last[0] == "L" and last[2] > first[2]:
-                    armed = ("up", mid[2], i)
+                    armed = ("up", mid[2], i, first[2], last[2])
             for prev in reversed(swings[:-1]):
                 if prev[0] != swing[0] or swing[1] - prev[1] < 5:
                     continue
                 if not _finite(atr[swing[1]]):
                     break
-                if swing[0] == "H" and swing[2] >= prev[2] + atr[swing[1]]:
+                gap = atr[swing[1]]
+                when = date_str(df["ts"].iloc[swing[1]])
+                earlier = date_str(df["ts"].iloc[prev[1]])
+                note = f"高点要等后面两根K线都更低才算数，所以标记画在 {date_str(df['ts'].iloc[i])}，不是画在高点当天。"
+                if swing[0] == "L":
+                    note = f"低点要等后面两根K线都更高才算数，所以标记画在 {date_str(df['ts'].iloc[i])}，不是画在低点当天。"
+                if swing[0] == "H" and swing[2] >= prev[2] + gap:
                     if _finite(dif[swing[1]]) and _finite(dif[prev[1]]) and dif[swing[1]] < dif[prev[1]]:
-                        add(i, "macd_div", "MACD 顶背离：价格创新高，DIF 没有")
+                        add(i, "macd_div", "MACD 顶背离：价格创新高，DIF 没有",
+                            f"前高 {price(prev[2])}（{earlier}）时 DIF {price(dif[prev[1]])}；"
+                            f"新高 {price(swing[2])}（{when}）时 DIF {price(dif[swing[1]])}，比前一次低。"
+                            f"价格更高，上涨动能没有跟上。{note}")
                     if _finite(rsi[swing[1]]) and _finite(rsi[prev[1]]) and rsi[swing[1]] < rsi[prev[1]]:
-                        add(i, "rsi_div", "RSI 顶背离：价格创新高，RSI 没有")
-                if swing[0] == "L" and swing[2] <= prev[2] - atr[swing[1]]:
+                        add(i, "rsi_div", "RSI 顶背离：价格创新高，RSI 没有",
+                            f"前高 {price(prev[2])}（{earlier}）时 RSI {price(rsi[prev[1]], 1)}；"
+                            f"新高 {price(swing[2])}（{when}）时 RSI {price(rsi[swing[1]], 1)}，比前一次低。{note}")
+                if swing[0] == "L" and swing[2] <= prev[2] - gap:
                     if _finite(dif[swing[1]]) and _finite(dif[prev[1]]) and dif[swing[1]] > dif[prev[1]]:
-                        add(i, "macd_div", "MACD 底背离：价格创新低，DIF 没有")
+                        add(i, "macd_div", "MACD 底背离：价格创新低，DIF 没有",
+                            f"前低 {price(prev[2])}（{earlier}）时 DIF {price(dif[prev[1]])}；"
+                            f"新低 {price(swing[2])}（{when}）时 DIF {price(dif[swing[1]])}，比前一次高。"
+                            f"价格更低，下跌动能没有跟上。{note}")
                     if _finite(rsi[swing[1]]) and _finite(rsi[prev[1]]) and rsi[swing[1]] > rsi[prev[1]]:
-                        add(i, "rsi_div", "RSI 底背离：价格创新低，RSI 没有")
+                        add(i, "rsi_div", "RSI 底背离：价格创新低，RSI 没有",
+                            f"前低 {price(prev[2])}（{earlier}）时 RSI {price(rsi[prev[1]], 1)}；"
+                            f"新低 {price(swing[2])}（{when}）时 RSI {price(rsi[swing[1]], 1)}，比前一次高。{note}")
                 break
         if armed and i > armed[2]:
             if armed[0] == "down" and close_v[i] < armed[1]:
-                add(i, "one_two_three", "1-2-3 转跌：反抽没创新高，并跌破中间的低点")
+                add(i, "one_two_three", "1-2-3 转跌：反抽没创新高，并跌破中间的低点",
+                    f"前高 {price(armed[3])}，中间低点 {price(armed[1])}，反抽高点 {price(armed[4])}（没有超过前高）。"
+                    f"这根收盘 {price(close_v[i])}，跌破了中间低点。")
                 armed = None
             elif armed[0] == "up" and close_v[i] > armed[1]:
-                add(i, "one_two_three", "1-2-3 转涨：回踩没创新低，并升破中间的高点")
+                add(i, "one_two_three", "1-2-3 转涨：回踩没创新低，并升破中间的高点",
+                    f"前低 {price(armed[3])}，中间高点 {price(armed[1])}，回踩低点 {price(armed[4])}（没有跌破前低）。"
+                    f"这根收盘 {price(close_v[i])}，升破了中间高点。")
                 armed = None
         if last_low is not None and i > 0 and close_v[i - 1] >= last_low > close_v[i]:
-            add(i, "swing_break", "跌破前一个摆动低点")
+            add(i, "swing_break", "跌破前一个摆动低点",
+                f"前一个已确认的摆动低点是 {price(last_low)}。上一根收盘 {price(close_v[i - 1])} 还在它上方，"
+                f"这根收盘 {price(close_v[i])} 到了它下面。")
         if last_high is not None and i > 0 and close_v[i - 1] <= last_high < close_v[i]:
-            add(i, "swing_break", "升破前一个摆动高点")
+            add(i, "swing_break", "升破前一个摆动高点",
+                f"前一个已确认的摆动高点是 {price(last_high)}。上一根收盘 {price(close_v[i - 1])} 还在它下方，"
+                f"这根收盘 {price(close_v[i])} 到了它上面。")
     return {"states": labels.tolist(), "turns": turns}

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from app.service import normalize_watchlist
 from app.store import Store, resample
 from app.updater import closes_changed, pick_backfill, pick_due
 from app.util import week_start
@@ -77,6 +78,26 @@ def test_raw_prices_adjusted_by_ratio(tmp_path):
     assert rows[0]["v"] == 500
     assert all(row["l"] > 0 for row in rows)
     assert store.raw_candles("HK.00700", "1d")[0]["c"] == 10
+
+
+def test_watchlist_keeps_local_holdings(tmp_path):
+    store = Store(tmp_path / "m.db")
+    store.upsert_stock("HK.00700", "腾讯", 100, 0)
+    store.upsert_stock("US.MSFT", "微软", 1, 0)
+    store.set_holdings({"US.MSFT"})
+    groups = normalize_watchlist([
+        {"group_name": "全部", "group_type": "SYSTEM", "stocks": [
+            {"code": "HK.00700", "name": "腾讯", "stock_type": "STOCK"},
+        ]},
+        {"group_name": "定投", "group_type": "CUSTOM", "stocks": [
+            {"code": "HK.00700", "name": "腾讯", "stock_type": "STOCK"},
+        ]},
+    ], store)
+    names = [group["group_name"] for group in groups]
+    assert names == ["全部", "持仓", "定投"]
+    assert {row["code"] for row in groups[0]["stocks"]} == {"HK.00700", "US.MSFT"}
+    assert groups[1]["stocks"][0]["code"] == "US.MSFT"
+    assert groups[1]["stocks"][0]["holding"] is True
 
 
 def test_queue_priority_and_adjustment():

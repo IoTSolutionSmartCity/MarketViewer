@@ -310,7 +310,8 @@ def compute(df: pd.DataFrame) -> dict[str, pd.Series]:
     return {
         "sma5": sma(close, 5), "sma10": sma(close, 10), "sma20": sma(close, 20),
         "sma60": sma(close, 60), "sma120": sma(close, 120), "sma250": sma(close, 250),
-        "ema12": ema(close, 12), "ema20": ema(close, 20), "ema26": ema(close, 26),
+        "ema9": ema(close, 9), "ema12": ema(close, 12), "ema20": ema(close, 20),
+        "ema21": ema(close, 21), "ema26": ema(close, 26), "ema50": ema(close, 50),
         "wma20": wma(close, 20),
         "dif": dif, "dea": dea, "macd": hist,
         "rsi6": rsi(close, 6), "rsi12": rsi(close, 12), "rsi14": rsi(close, 14), "rsi24": rsi(close, 24),
@@ -334,7 +335,7 @@ def compute(df: pd.DataFrame) -> dict[str, pd.Series]:
 
 
 CHART_LINES = [
-    "sma5", "sma10", "sma20", "sma60", "ema20",
+    "sma5", "sma10", "sma20", "sma60", "ema9", "ema21", "ema50", "ema20",
     "boll_mid", "boll_up", "boll_low",
     "dif", "dea", "macd", "rsi14", "k", "d", "j",
     "atr14", "adx", "obv", "cmf", "vol_ratio",

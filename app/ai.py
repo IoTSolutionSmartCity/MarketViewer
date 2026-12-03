@@ -35,15 +35,17 @@ class AI:
             url = base + "/v1/chat/completions"
         return url, key, model
 
-    def complete(self, messages: list[dict], temperature: float = 0.2) -> str:
+    def complete(self, messages: list[dict], temperature: float = 0.2, json_mode: bool = False,
+                 timeout: float = 90) -> str:
         url, key, model = self._endpoint()
+        body = {"model": model, "messages": messages, "temperature": temperature}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
         try:
-            response = httpx.post(
-                url,
-                headers={"Authorization": f"Bearer {key}"},
-                json={"model": model, "messages": messages, "temperature": temperature},
-                timeout=90,
-            )
+            response = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=timeout)
+            if json_mode and response.status_code in (400, 422):
+                body.pop("response_format")
+                response = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=timeout)
             response.raise_for_status()
             payload = response.json()
             return payload["choices"][0]["message"]["content"]
@@ -58,6 +60,12 @@ class AI:
             {"role": "system", "content": prompt["system"]},
             {"role": "user", "content": prompt["user"]},
         ])
+
+    def plan(self, prompt: dict) -> str:
+        return self.complete([
+            {"role": "system", "content": prompt["system"]},
+            {"role": "user", "content": prompt["user"]},
+        ], temperature=0.2, json_mode=True, timeout=240)
 
     def brief(self, context: str) -> str:
         return self.complete([

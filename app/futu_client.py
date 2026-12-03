@@ -298,20 +298,47 @@ class FutuClient:
             self._check(ret, data)
 
     def watchlist(self) -> list[dict]:
+        """User groups plus Futu's 全部 list.
+
+        全部 already contains every market. Reading each system group (港股, 美股, …)
+        hits Futu's limit of 10 calls per 30 seconds, and the rest come back empty.
+        """
         with self._lock:
             ret, groups = self._need_quote().get_user_security_group(group_type=futu.UserSecurityGroupType.ALL)
             groups = self._check(ret, groups)
+            frames = _frame(groups)
+            wanted = [
+                group for group in frames
+                if group.get("group_name") == "全部" or group.get("group_type") == "CUSTOM"
+            ] or frames
             output = []
-            for group in _frame(groups):
+            for group in wanted:
                 name = group.get("group_name") or ""
                 ret, stocks = self.quote.get_user_security(name)
-                items = _frame(stocks) if ret == futu.RET_OK else []
+                if ret != futu.RET_OK:
+                    raise FutuError(str(stocks))
                 output.append({
                     "group_name": name,
                     "group_type": group.get("group_type"),
-                    "stocks": items,
+                    "stocks": _frame(stocks),
                 })
             return output
+
+    def option_expiries(self, code: str) -> list[dict]:
+        with self._lock:
+            ret, data = self._need_quote().get_option_expiration_date(code)
+            data = self._check(ret, data)
+        return [
+            {"date": str(row.get("strike_time") or ""), "days": int(row.get("option_expiry_date_distance") or 0)}
+            for row in _frame(data)
+            if row.get("strike_time")
+        ]
+
+    def option_chain(self, code: str, date: str) -> list[dict]:
+        with self._lock:
+            ret, data = self._need_quote().get_option_chain(code, start=date, end=date)
+            data = self._check(ret, data)
+        return _frame(data)
 
     def snapshots(self, codes: list[str]) -> list[dict]:
         if not codes:

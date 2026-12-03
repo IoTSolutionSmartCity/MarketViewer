@@ -187,12 +187,15 @@ def build_signal(df: pd.DataFrame, spec: dict, states: list[str] | None = None) 
 
 
 def all_specs() -> list[dict]:
+    # solo strategies are tested once, on their own. Folding them into every
+    # filter and exit pair would multiply the lab without adding a new idea.
+    combined = [sid for sid, item in BY_ID.items() if not item.solo]
     specs = [{"entry": sid} for sid in BY_ID]
-    for sid in BY_ID:
+    for sid in combined:
         for fid in FILTERS:
             specs.append({"entry": sid, "filter": fid})
-    for first in BY_ID:
-        for second in BY_ID:
+    for first in combined:
+        for second in combined:
             if first != second:
                 specs.append({"entry": first, "exit": second})
     for trend in TREND_GROUP:

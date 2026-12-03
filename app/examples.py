@@ -7,7 +7,7 @@ import pandas as pd
 from .backtest import DISCLAIMER, run_backtest
 from .indicators import adx as adx_fn
 from .indicators import atr as atr_fn
-from .indicators import boll, donchian, kdj, macd, obv, rsi, sma, volume_ratio
+from .indicators import boll, donchian, ema, kdj, macd, obv, rsi, sma, volume_ratio
 from .strategies import get_strategy
 from .util import date_str
 
@@ -21,6 +21,7 @@ HOW = {
     "kdj_volume": "KDJ 的 K 线在低位上穿 D 线，说明价格从近期低点反弹；再要求放量，代表有人真的在买。",
     "boll_squeeze": "布林带变得很窄（收口）表示市场在蓄力。收口之后第一次突破上轨，往往是新一段行情的开始。",
     "cross_group": "趋势、动能、资金三类指标各取一个，三者同时同意才买：MACD 在 0 轴上、RSI 大于 50、OBV 在上升。",
+    "ema_pullback": "先要 9、21、50 三条指数均线向上排列，并且股价刚创过 20 根新高。不在创新高当天买，等它第一次回到 9 日均线、收盘又站回去再买。收盘跌破 9 日均线就卖。波动太小的股票直接跳过。",
 }
 
 
@@ -67,13 +68,15 @@ def _lines(frame: pd.DataFrame, sid: str, params: dict) -> dict[str, pd.Series]:
     if sid == "kdj_volume":
         k, d, _j = kdj(high, low, close, int(params["n"]))
         return {"K": k, "D": d, "量比": volume_ratio(volume)}
+    if sid == "ema_pullback":
+        return {"EMA9": ema(close, 9), "EMA21": ema(close, 21), "EMA50": ema(close, 50)}
     if sid == "cross_group":
         dif, dea, _ = macd(close)
         return {"DIF": dif, "DEA": dea, "RSI14": rsi(close, 14), "OBV": obv(close, volume)}
     return {}
 
 
-OVERLAY = {"SMA", "上轨", "中轨", "下轨", "根最高", "根最低"}
+OVERLAY = {"SMA", "EMA", "上轨", "中轨", "下轨", "根最高", "根最低"}
 
 
 def _is_overlay(name: str) -> bool:
@@ -114,6 +117,10 @@ def _reason(sid: str, side: str, lines: dict[str, pd.Series], j: int, params: di
         if side == "buy":
             return f"K（{v('K', 1)}）在低位上穿 D（{v('D', 1)}），量比 {v('量比')} 大于 1"
         return f"K（{v('K', 1)}）在高位下穿 D（{v('D', 1)}）"
+    if sid == "ema_pullback":
+        if side == "buy":
+            return f"突破后第一次回到均线：收盘 {v('EMA9')} 站上 EMA9，且 EMA9 > EMA21（{v('EMA21')}）> EMA50（{v('EMA50')}）"
+        return f"收盘跌破 EMA9（{v('EMA9')}）"
     if sid == "cross_group":
         if side == "buy":
             return f"三组同时同意：DIF {v('DIF', 3)} > DEA {v('DEA', 3)} 且在 0 轴上，RSI = {v('RSI14', 1)} > {params['rsi_min']}，OBV 在上升"

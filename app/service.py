@@ -51,6 +51,9 @@ LINE_DOCS = {
     "sma10": {"label": "MA10", "group": "均线", "text": "最近 10 根收盘价的平均，约两周的成本线。常和 MA20 组合看金叉、死叉。"},
     "sma20": {"label": "MA20", "group": "均线", "text": "最近 20 根收盘价的平均，约一个月。短线趋势的分界：跌破常被视为转弱的第一信号。"},
     "sma60": {"label": "MA60", "group": "均线", "text": "最近 60 根收盘价的平均，约一个季度。中期趋势线，跌破常被视为中期转弱。"},
+    "ema9": {"label": "EMA9", "group": "均线", "text": "9 根指数均线。强势回踩用它当回踩支撑和移动止损：收盘跌破就走。"},
+    "ema21": {"label": "EMA21", "group": "均线", "text": "21 根指数均线。强势回踩要求收盘在它上方，回踩打到它附近时质量下降。"},
+    "ema50": {"label": "EMA50", "group": "均线", "text": "50 根指数均线。9 > 21 > 50 且三条都向上，才算这套策略要的上升结构。"},
     "ema20": {"label": "EMA20", "group": "均线", "text": "20 根指数均线：越近的价格权重越大，比 MA20 拐得更快。"},
     "boll_mid": {"label": "布林中轨", "group": "通道", "text": "就是 20 根均线。布林回归策略在这里卖出；跌破中轨是趋势转弱的确认。"},
     "boll_up": {"label": "布林上轨", "group": "通道", "text": "中轨加 2 倍标准差。价格贴着上轨走代表强势；带宽放大加贴上轨常是趋势启动。"},
@@ -604,10 +607,21 @@ def asset_kind(stock_type: str | None) -> str:
 MARKET_NAME = {"HK": "港股", "US": "美股", "SH": "A股", "SZ": "A股", "SG": "新加坡", "JP": "日本"}
 
 
+def _guess_type(code: str, name: str, stock_type) -> str | None:
+    if stock_type:
+        return str(stock_type)
+    label = f"{code} {name}".upper()
+    if "CALL" in label or "PUT" in label or re.search(r"\d{6}[CP]\d", code.upper()):
+        return "DRVT"
+    return "STOCK"
+
+
 def normalize_watchlist(groups: list[dict], store) -> list[dict]:
-    """Custom groups as the user named them, plus one '全部' list.
-    Futu's system groups (全部/港股/美股/…) repeat the same stocks, so market
-    and type become filter chips instead of extra groups."""
+    """Custom groups as the user named them, plus 全部 / 持仓 / 已监控.
+
+    Futu's system groups (港股/美股/…) repeat the same stocks, so market and type
+    are filter chips. Stocks saved on this machine (a position, or one already
+    monitored) stay visible even when they are not in a Futu group."""
     known = {row["code"]: row for row in store.stocks()}
     every: dict[str, dict] = {}
 
@@ -615,13 +629,14 @@ def normalize_watchlist(groups: list[dict], store) -> list[dict]:
         code = stock["code"]
         meta = known.get(code) or {}
         market = code.split(".")[0] if "." in code else ""
-        kind = asset_kind(stock.get("stock_type"))
+        stock_type = _guess_type(code, stock.get("name") or meta.get("name") or "", stock.get("stock_type"))
+        kind = asset_kind(stock_type)
         return {
             "code": code,
-            "name": stock.get("name") or code,
-            "lot_size": stock.get("lot_size") or 0,
-            "stock_type": stock.get("stock_type"),
-            "type_name": TYPE_NAME.get(str(stock.get("stock_type")), str(stock.get("stock_type") or "其他")),
+            "name": stock.get("name") or meta.get("name") or code,
+            "lot_size": stock.get("lot_size") or meta.get("lot_size") or 0,
+            "stock_type": stock_type,
+            "type_name": TYPE_NAME.get(str(stock_type), str(stock_type or "其他")),
             "kind": kind,
             "market": market,
             "market_name": MARKET_NAME.get(market, market),
@@ -644,14 +659,20 @@ def normalize_watchlist(groups: list[dict], store) -> list[dict]:
             every.setdefault(code, row)
         if stocks and group.get("group_type") == "CUSTOM":
             custom.append(_group(group.get("group_name") or "未命名", stocks, True))
-    for row in store.stocks(monitored_only=True):
-        if row["code"] not in every:
+    for row in store.stocks():
+        if row["code"] in every:
+            continue
+        if row.get("holding") or row.get("monitored") or row.get("last_update"):
             every[row["code"]] = item({"code": row["code"], "name": row.get("name"), "lot_size": row.get("lot_size")})
     custom.sort(key=lambda group: -group["count"])
+    ordered = sorted(every.values(), key=lambda s: (s["market"], s["code"]))
     out = []
-    if every:
-        out.append(_group("全部", sorted(every.values(), key=lambda s: (s["market"], s["code"])), False))
-    monitored = [row for row in every.values() if row["monitored"]]
+    if ordered:
+        out.append(_group("全部", ordered, False))
+    held = [row for row in ordered if row["holding"]]
+    if held:
+        out.append(_group("持仓", held, False))
+    monitored = [row for row in ordered if row["monitored"]]
     if monitored:
         out.append(_group("已监控", monitored, False))
     return out + custom
@@ -731,6 +752,32 @@ def normalize_code(text: str) -> str | None:
     if re.match(r"^[A-Z][A-Z.\-]{0,6}$", value):
         return f"US.{value}"
     return None
+
+
+def screen_pullback(store, code: str = "") -> dict:
+    """Which local stocks currently pass the daily pullback checklist."""
+    from .strategies import pullback_read
+
+    chosen = {row["code"]: row for row in store.stocks(monitored_only=True)}
+    if code and code not in chosen:
+        extra = store.stock(code)
+        if extra:
+            chosen[code] = extra
+    rows = []
+    for meta in chosen.values():
+        candles = store.candles(meta["code"], "1d")
+        item = {"code": meta["code"], "name": meta.get("name") or meta["code"], "bars": len(candles)}
+        if len(candles) < 80:
+            item.update(status="no", status_name="日K不够", checks=[], price=None, adr=None)
+        else:
+            item.update(pullback_read(_frame(candles[-900:])))
+        rows.append(item)
+    order = {"match": 0, "hold": 1, "near": 2, "no": 3}
+    rows.sort(key=lambda row: (order.get(row["status"], 9), row["code"]))
+    return {
+        "note": "日线简化版：9/21/50 均线向上，突破后第一次站回 9 日均线才买，收盘跌破 9 日均线卖。没有盘中进场、锚定 VWAP 和题材过滤。",
+        "rows": rows,
+    }
 
 
 def search_local(query: str, watch: list[dict], store, limit: int = 20) -> list[dict]:

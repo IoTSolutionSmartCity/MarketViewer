@@ -1,13 +1,21 @@
 /* 个股: chart with explained indicator lines, state bands, turning points, AI summary, anchors, order ticket. */
-const OVERLAY = ["sma5", "sma10", "sma20", "sma60", "ema20", "boll_mid", "boll_up", "boll_low"];
+const OVERLAY = ["sma5", "sma10", "sma20", "sma60", "ema9", "ema21", "ema50", "ema20", "boll_mid", "boll_up", "boll_low"];
 const SUB_SCALE = { dif: "macd", dea: "macd", macd: "macd", rsi14: "osc", k: "osc", d: "osc", j: "osc", atr14: "atr", adx: "adx", obv: "obv", cmf: "cmf", vol_ratio: "vr" };
 const LINE_COLOR = {
-  sma5: "#e5e7eb", sma10: "#f2b632", sma20: "#5ee6f0", sma60: "#b69cff", ema20: "#ff9f68",
+  sma5: "#e5e7eb", sma10: "#f2b632", sma20: "#5ee6f0", sma60: "#b69cff",
+  ema9: "#e5e7eb", ema21: "#5ee6f0", ema50: "#b69cff", ema20: "#ff9f68",
   boll_mid: "#7cc4ff", boll_up: "#7cc4ff", boll_low: "#7cc4ff",
   dif: "#5ee6f0", dea: "#f2b632", macd: "#888", rsi14: "#b69cff", k: "#5ee6f0", d: "#f2b632", j: "#ff7eb6",
   atr14: "#9be29b", adx: "#f2b632", obv: "#7cc4ff", cmf: "#ff9f68", vol_ratio: "#e5e7eb",
 };
 const REF_LINES = { rsi14: [70, 30, 50], k: [80, 20], adx: [25, 20], cmf: [0.1, -0.1], vol_ratio: [1.5] };
+const TURN_RULE = {
+  state: "走势由 ADX、20 和 60 均线、近 20 根的高低点一起决定。这几样从一种组合变成另一种，就记一次切换。",
+  one_two_three: "转跌要先有一个高点，反抽没超过它，再收盘跌破中间的低点。转涨相反。",
+  macd_div: "价格创了新高或新低，MACD 的 DIF 没有一起创。动能和价格不一致。",
+  rsi_div: "价格创了新高或新低，RSI 没有一起创。和 MACD 背离是同一类事。",
+  swing_break: "收盘越过上一个已经确认的摆动高点或低点。摆动点要等后面两根K线确认，所以不会用到当时还不知道的价格。",
+};
 
 MV.pages.stock = async (view, params) => {
   const code = (params.get("code") || "").toUpperCase();
@@ -43,6 +51,7 @@ MV.pages.stock = async (view, params) => {
   const strategyNames = Object.fromEntries(lib.strategies.map((s) => [s.id, s.name]));
   let markMode = localStorage.getItem("mv-marks") || "current";
   let turnMode = localStorage.getItem("mv-turns") || "major";
+  let selectedTurn = null;
 
   view.innerHTML = `
     <div class="page-head">
@@ -85,7 +94,7 @@ MV.pages.stock = async (view, params) => {
             <span class="grow"></span>
             <button class="sm ghost" id="fitAll" data-tip="显示全部K线">⤢ 全部</button>
           </div>
-          <div class="chart-box"><div class="legend" id="legend"></div><div class="chart" id="chart"></div></div>
+          <div class="chart-box"><div class="legend" id="legend"></div><div class="turn-callout" id="turnCallout" hidden></div><div class="chart" id="chart"></div></div>
           <div class="chart-box" id="subBox"><div class="legend" id="subLegend"></div><div class="chart sub" id="sub"></div></div>
           <div class="state-key">
             <span class="muted">背景色 = 当时的走势：</span>
@@ -110,6 +119,11 @@ MV.pages.stock = async (view, params) => {
         </section>
       </div>
       <div class="stack">
+        <section class="card" id="pullCard">
+          <div class="card-head"><h2>强势回踩</h2><span class="sub">Martin Luk 的日线版</span><span class="grow"></span>
+            <button class="sm" id="showPull" data-tip="在图上打开 9/21/50 均线，并把买卖点换成这套策略。">在图上看</button></div>
+          <div id="pullBody">${MV.loading("正在核对监控的股票…")}</div>
+        </section>
         <section class="card glow">
           <div class="card-head"><h2>现在更贴的策略</h2><span class="grow"></span>${MV.stateTag(data.state)}</div>
           <div style="font-size:16px;font-weight:600" data-tip="${MV.esc(cur.summary)}">${MV.esc(cur.name)} <span class="tag">${MV.esc(cur.group)}</span></div>
@@ -127,6 +141,7 @@ MV.pages.stock = async (view, params) => {
         </section>
         <section class="card flush">
           <div class="card-head"><h2>转折点</h2><span class="sub">点一下跳到图上那一天</span></div>
+          <div class="turn-explain" id="turnExplain" hidden></div>
           <div class="turns" id="turnList"></div>
         </section>
         <section class="card" id="ticket"></section>
@@ -191,7 +206,14 @@ MV.pages.stock = async (view, params) => {
     const sid = markMode === "current" ? cur.strategy : markMode;
     if (sid !== "none" && data.markers[sid]) marks.push(...MV.charts.tradeMarks(data.markers[sid]));
     if (turnMode !== "none") marks.push(...MV.charts.turnMarks(data.turns.filter((t) => turnMode === "all" || t.major)));
+    if (selectedTurn) {
+      marks.push({
+        time: selectedTurn.ts, position: "aboveBar", color: "#f2b632", shape: "circle", size: 2,
+        text: selectedTurn.kind_name || "",
+      });
+    }
     MV.charts.setMarkers(main.candle, marks);
+    if (main.pin) MV.charts.pin(main.pin, selectedTurn ? selectedTurn.ts : null);
   };
   MV.$$("#chipBar .chip").forEach((chip) => chip.onclick = () => {
     const name = chip.dataset.line;
@@ -216,18 +238,74 @@ MV.pages.stock = async (view, params) => {
   /* turning points */
   const paintTurns = () => {
     const list = data.turns.filter((t) => turnMode !== "major" || t.major).slice().reverse();
-    MV.$("#turnList").innerHTML = list.length ? list.map((t) => `
-      <div class="turn ${t.major ? "major" : ""}" data-ts="${t.ts}">
+    MV.$("#turnList").innerHTML = list.length ? list.map((t, i) => `
+      <div class="turn ${t.major ? "major" : ""} ${selectedTurn === t ? "on" : ""}" data-i="${i}">
         <span class="when">${MV.day(t.ts, MV.intraday(k))}</span>
         <span><span class="${t.dir === "up" ? "up" : t.dir === "down" ? "down" : ""}">${t.dir === "up" ? "▲" : t.dir === "down" ? "▼" : "◆"}</span> ${MV.esc(t.text)}<div class="kind">${MV.esc(t.kind_name)}</div></span>
       </div>`).join("") : `<div class="empty">这段时间没有${turnMode === "major" ? "重要" : ""}转折点。</div>`;
-    MV.$$("#turnList .turn").forEach((el) => el.onclick = () => {
-      const charts = [main.chart].concat(sub ? [sub.chart] : []);
-      MV.charts.focus(charts, data.candles, Number(el.dataset.ts));
-      MV.$("#chart").scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+    MV.$$("#turnList .turn").forEach((el) => el.onclick = () => openTurn(list[Number(el.dataset.i)]));
+  };
+  const openTurn = (turn) => {
+    selectedTurn = turn;
+    paintTurns();
+    paintMarks();
+    const bar = data.candles.find((item) => item.time === turn.ts);
+    const charts = [main.chart].concat(sub ? [sub.chart] : []);
+    MV.charts.focus(charts, data.candles, turn.ts, 40, 18);
+    if (bar && main.candle) {
+      try { main.chart.setCrosshairPosition(bar.close, bar.time, main.candle); } catch (_e) { /* older chart build */ }
+    }
+    const explain = `<div class="k">${MV.day(turn.ts, MV.intraday(k))} · ${MV.esc(turn.kind_name)}</div>
+      <b>${MV.esc(turn.text)}</b>
+      <p>${MV.esc(turn.why || "")}</p>
+      <p class="muted">${MV.esc(TURN_RULE[turn.kind] || "")}</p>`;
+    const box = MV.$("#turnExplain");
+    box.hidden = false;
+    box.innerHTML = explain;
+    const callout = MV.$("#turnCallout");
+    callout.hidden = false;
+    callout.innerHTML = `<b>${MV.esc(turn.kind_name)}</b><p>${MV.esc(turn.why || turn.text)}</p>`;
+    MV.$("#chart").scrollIntoView({ behavior: "smooth", block: "center" });
   };
   paintTurns();
+
+  MV.$("#showPull").onclick = () => {
+    if (k !== "1d") {
+      for (const name of ["ema9", "ema21", "ema50"]) active.add(name);
+      localStorage.setItem("mv-lines", JSON.stringify([...active]));
+      localStorage.setItem("mv-marks", "ema_pullback");
+      localStorage.setItem("mv-k", "1d");
+      MV.state.k = "1d";
+      MV.go(`#/stock?code=${encodeURIComponent(code)}&k=1d`);
+      return;
+    }
+    for (const name of ["ema9", "ema21", "ema50"]) active.add(name);
+    localStorage.setItem("mv-lines", JSON.stringify([...active]));
+    markMode = "ema_pullback";
+    localStorage.setItem("mv-marks", markMode);
+    MV.$("#markSel").value = "ema_pullback";
+    MV.$$("#chipBar .chip").forEach((chip) => chip.classList.toggle("on", active.has(chip.dataset.line)));
+    const range = main.chart.timeScale().getVisibleLogicalRange();
+    draw();
+    if (range) main.chart.timeScale().setVisibleLogicalRange(range);
+  };
+  const paintPull = (screen) => {
+    const mine = (screen.rows || []).find((row) => row.code === code) || { status: "no", status_name: "没有日线", checks: [] };
+    const tag = mine.status === "match" ? "ok" : mine.status === "near" || mine.status === "hold" ? "amber" : "";
+    const others = (screen.rows || []).filter((row) => row.code !== code);
+    MV.$("#pullBody").innerHTML = `
+      <p class="small muted">${MV.esc(screen.note || "")}</p>
+      <div class="pull-now"><span class="tag ${tag}">${MV.esc(mine.status_name || "")}</span>
+        ${mine.ema9 ? `<span class="mono small">EMA9 ${MV.num(mine.ema9, 3)} · 21 ${MV.num(mine.ema21, 3)} · 50 ${MV.num(mine.ema50, 3)} · 波幅 ${MV.pct(mine.adr, 1, false)}</span>` : ""}</div>
+      ${mine.checks && mine.checks.length ? `<ul class="checks">${mine.checks.map((item) => `<li class="${item.ok ? "ok" : ""}">${item.ok ? "✓" : "·"} ${MV.esc(item.text)}</li>`).join("")}</ul>` : ""}
+      ${others.length ? `<table class="pull-table"><thead><tr><th>监控的股票</th><th>现在</th><th class="num">波幅</th></tr></thead><tbody>
+        ${others.map((row) => `<tr class="click" data-code="${MV.esc(row.code)}"><td>${MV.esc(row.name)} <span class="muted mono">${MV.esc(row.code)}</span></td><td><span class="tag ${row.status === "match" ? "ok" : row.status === "near" || row.status === "hold" ? "amber" : ""}">${MV.esc(row.status_name)}</span></td><td class="num">${MV.pct(row.adr, 1, false)}</td></tr>`).join("")}
+      </tbody></table>` : `<p class="small muted">没有其他监控中的股票。</p>`}`;
+    MV.$$("#pullBody tr.click").forEach((tr) => tr.onclick = () => MV.go(MV.stockLink(tr.dataset.code)));
+  };
+  MV.api(`/api/screen/pullback?code=${encodeURIComponent(code)}`).then(paintPull).catch((error) => {
+    MV.$("#pullBody").innerHTML = `<p class="error small">${MV.esc(error.message)}</p>`;
+  });
 
   /* fit pivot */
   const states = ["ALL", "up", "down", "range", "squeeze", "neutral"];

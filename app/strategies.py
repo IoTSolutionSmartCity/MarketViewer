@@ -31,7 +31,7 @@ def _cross_down(fast: pd.Series, slow: pd.Series) -> pd.Series:
 
 
 class Strategy:
-    def __init__(self, sid, name, group, summary, fails, defaults, grid, build):
+    def __init__(self, sid, name, group, summary, fails, defaults, grid, build, solo: bool = False):
         self.id = sid
         self.name = name
         self.group = group
@@ -40,6 +40,7 @@ class Strategy:
         self.defaults = defaults
         self.grid = grid
         self._build = build
+        self.solo = solo
 
     def signal(self, df: pd.DataFrame, params: dict | None = None) -> pd.Series:
         if df.empty:
@@ -132,6 +133,111 @@ def _squeeze(df, p):
     buy = recent & (close > up) & (close.shift(1) <= up.shift(1))
     sell = (close < mid) & (close.shift(1) >= mid.shift(1))
     return _edges(df.index, buy, sell)
+
+
+PULLBACK_DEFAULTS = {
+    "fast": 9, "mid": 21, "slow": 50, "breakout": 20, "lookback": 15, "rise": 5,
+    "touch": 0.003, "extend": 0.08, "adr_n": 20, "adr_min": 0.035,
+}
+
+
+def pullback_series(df: pd.DataFrame, params: dict | None = None) -> dict:
+    """Daily version of a tight-stop momentum pullback.
+
+    Buy the first bar that closes back above a rising 9 EMA after a 20-bar
+    high, while 9 > 21 > 50 and the average daily range is wide. Sell the
+    first close back under the 9 EMA. The breakout bar itself is never a buy.
+    """
+    p = {**PULLBACK_DEFAULTS, **(params or {})}
+    close = df["c"].astype(float)
+    high = df["h"].astype(float)
+    low = df["l"].astype(float)
+    e9 = ema(close, int(p["fast"]))
+    e21 = ema(close, int(p["mid"]))
+    e50 = ema(close, int(p["slow"]))
+    adr = ((high - low) / close.replace(0, np.nan)).rolling(int(p["adr_n"])).mean()
+    prior_high = high.shift(1).rolling(int(p["breakout"])).max()
+    broke = ((close > prior_high) & (close.shift(1) <= prior_high.shift(1))).fillna(False)
+    recent = broke.rolling(int(p["lookback"])).max().shift(1).fillna(0).astype(bool)
+    rise = int(p["rise"])
+    stack = ((e9 > e21) & (e21 > e50)).fillna(False)
+    rising = ((e9 > e9.shift(rise)) & (e21 > e21.shift(rise)) & (e50 > e50.shift(rise))).fillna(False)
+    above = (close > e21).fillna(False)
+    touch = (low <= e9 * (1 + float(p["touch"]))).fillna(False)
+    reclaim = (close > e9).fillna(False)
+    not_ext = ((close / e9.replace(0, np.nan) - 1) <= float(p["extend"])).fillna(False)
+    liquid = (adr >= float(p["adr_min"])).fillna(False)
+    raw = (stack & rising & above & recent & touch & reclaim & not_ext & liquid).to_numpy(dtype=bool)
+    buy = np.zeros(len(df), dtype=bool)
+    seen = False
+    used = False
+    for i, is_break in enumerate(broke.to_numpy(dtype=bool)):
+        if is_break:
+            seen = True
+            used = False
+            continue
+        if seen and not used and raw[i]:
+            buy[i] = True
+            used = True
+    sell = ((close < e9) & (close.shift(1) >= e9.shift(1))).fillna(False)
+    return {
+        "e9": e9, "e21": e21, "e50": e50, "adr": adr, "broke": broke,
+        "buy": pd.Series(buy, index=df.index), "sell": sell,
+        "stack": stack, "rising": rising, "above": above, "recent": recent,
+        "touch": touch, "reclaim": reclaim, "not_ext": not_ext, "liquid": liquid,
+    }
+
+
+def pullback_read(df: pd.DataFrame) -> dict:
+    """Which of the pullback conditions the latest bar passes."""
+    series = pullback_series(df)
+    i = len(df) - 1
+    labels = [
+        ("stack", "9 EMA > 21 EMA > 50 EMA"),
+        ("rising", "三条均线都比 5 根前高"),
+        ("above", "收盘在 21 EMA 上方"),
+        ("recent", "最近 15 根里先突破过 20 根高点"),
+        ("touch", "这根最低价碰到 9 EMA"),
+        ("reclaim", "收盘站回 9 EMA 上方"),
+        ("not_ext", "收盘离 9 EMA 不超过 8%"),
+        ("liquid", "20 日平均波幅至少 3.5%"),
+    ]
+    checks = [{"id": key, "ok": bool(series[key].iloc[i]), "text": text} for key, text in labels]
+    buy_today = bool(series["buy"].iloc[i])
+    signal = _edges(df.index, series["buy"], series["sell"])
+    last = 0
+    for value in signal.to_numpy():
+        if value:
+            last = int(value)
+    ready = all(item["ok"] for item in checks[:4]) and checks[7]["ok"]
+    if buy_today:
+        status, status_name = "match", "今天符合"
+    elif last == 1:
+        status, status_name = "hold", "按这套还拿着"
+    elif ready:
+        status, status_name = "near", "强势，等回踩"
+    else:
+        status, status_name = "no", "不符合"
+
+    def num(name, digits=3):
+        value = series[name].iloc[i]
+        if value != value:
+            return None
+        return round(float(value), digits)
+
+    return {
+        "status": status,
+        "status_name": status_name,
+        "checks": checks,
+        "price": round(float(df["c"].iloc[i]), 3),
+        "date": int(df["ts"].iloc[i]) if "ts" in df.columns else None,
+        "ema9": num("e9"), "ema21": num("e21"), "ema50": num("e50"), "adr": num("adr", 4),
+    }
+
+
+def _ema_pullback(df, p):
+    series = pullback_series(df, p)
+    return _edges(df.index, series["buy"], series["sell"])
 
 
 def _cross_group(df, p):
@@ -232,6 +338,15 @@ STRATEGIES = [
         {"rsi_min": 50, "obv_n": 5},
         [{"rsi_min": 50, "obv_n": 5}, {"rsi_min": 55, "obv_n": 10}],
         _cross_group,
+    ),
+    Strategy(
+        "ema_pullback", "强势回踩", "趋势",
+        "9/21/50 指数均线向上排列，突破 20 根高点后，第一次收盘站回 9 日均线时买入；收盘跌破 9 日均线卖出。只做 20 日平均波幅至少 3.5% 的股票。",
+        "这是日线简化：没有盘中 5 分钟进场，没有锚定 VWAP，也没有题材过滤。止损只看收盘跌破 9 日均线，胜率通常不高，靠少数大的盈利。波动小的股票不会出信号。",
+        PULLBACK_DEFAULTS,
+        [PULLBACK_DEFAULTS],
+        _ema_pullback,
+        solo=True,
     ),
 ]
 

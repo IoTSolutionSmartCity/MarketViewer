@@ -39,6 +39,8 @@ MV.charts = {
       chart.priceScale("bands").applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
       bands.setData(candles.map((bar) => ({ time: bar.time, value: 1, color: MV.charts.bandColor(bar.state) })));
     }
+    const pin = chart.addHistogramSeries({ priceScaleId: "pin", priceLineVisible: false, lastValueVisible: false, base: 0 });
+    chart.priceScale("pin").applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
     const candle = chart.addCandlestickSeries({
       upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down,
       priceLineColor: "#5ee6f0",
@@ -51,7 +53,7 @@ MV.charts = {
       volume.setData(candles.map((bar) => ({ time: bar.time, value: bar.volume || 0, color: (bar.close >= bar.open ? up : down) + "55" })));
     }
     chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.06, bottom: 0.2 } });
-    return { chart, candle, volume, bands, candles };
+    return { chart, candle, volume, bands, pin, candles };
   },
 
   line(chart, points, { color, scale = "right", title = "", width = 1.4, style = 0 } = {}) {
@@ -115,6 +117,10 @@ MV.charts = {
         busy = false;
       });
     }
+  },
+
+  pin(series, time) {
+    series.setData(time ? [{ time, value: 1, color: "rgba(242,182,50,0.42)" }] : []);
   },
 
   focus(charts, candles, time, before = 70, after = 30) {

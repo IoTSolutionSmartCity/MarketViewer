@@ -13,7 +13,9 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .advisor import agreement, build_context, build_plan_prompt, parse_plan, public_context, rule_plan
 from .ai import AI, AIError
+from .options import option_candidates
 from .config import Config
 from .examples import strategy_example
 from .futu_client import FutuClient, FutuError, probe
@@ -35,6 +37,7 @@ from .service import (
     normalize_watchlist,
     progress,
     search_local,
+    screen_pullback,
     session_name,
     stock_view,
 )
@@ -126,6 +129,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
     ai = AI(config)
     live: queue.Queue = queue.Queue(maxsize=500)
     watch_cache = {"at": 0.0, "groups": []}
+    plan_cache: dict[str, dict] = {}
 
     def on_push(rows):
         for row in rows:
@@ -451,6 +455,10 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         view["anchors"] = anchors_with_perf(store, costs(), code)
         return dump(view)
 
+    @app.get("/api/screen/pullback")
+    def pullback_screen(code: str = ""):
+        return dump(screen_pullback(store, code))
+
     @app.get("/api/library")
     def get_library():
         return dump(library())
@@ -465,6 +473,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         for candidate in dict.fromkeys(candidates):
             result = strategy_example(store, strategy, candidate, k, costs())
             if not result.get("empty"):
+                result["name"] = (store.stock(candidate) or {}).get("name") or candidate
                 return dump(result)
         return dump({"empty": True, "message": "本地还没有任何股票有足够的K线。先在总览监控一只股票并下载。"})
 
@@ -623,6 +632,70 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         text = await asyncio.to_thread(ai.summary, prompt)
         picked = parse_strategy(text, prompt["allowed"])
         return dump({"ai": True, "text": text, "strategy": picked, "local": local, "disclaimer": DISCLAIMER})
+
+    def plan_account(code: str) -> dict:
+        currency = "USD" if code.startswith("US.") else "HKD"
+        out = {"currency": currency, "label": "", "equity": None, "qty": 0, "option_positions": []}
+        if not client.connected or client.trade is None:
+            return out
+        acc_id = trader.resolve(trader.env, code, "STOCK")
+        if not acc_id:
+            return out
+        out["label"] = f"{'模拟' if trader.env == 'SIMULATE' else '真实'}账户 {acc_id}"
+        try:
+            out["equity"] = float(client.funds(trader.env, acc_id, currency=currency).get("total_assets") or 0) or None
+            symbol = code.split(".", 1)[1]
+            for row in client.positions(trader.env, acc_id):
+                held = row.get("code") or ""
+                if held == code:
+                    out.update(qty=float(row.get("qty") or 0), cost=row.get("cost_price"), pl=row.get("pl_val"))
+                elif held.startswith(code.split(".")[0] + "." + symbol) and float(row.get("qty") or 0):
+                    out["option_positions"].append(f"{held} {row.get('qty')} 张")
+        except (FutuError, TypeError, ValueError) as exc:
+            out["error"] = str(exc)
+        return out
+
+    def build_plan(code: str) -> dict:
+        started = time.time()
+        meta = store.stock(code)
+        if not meta:
+            raise ValueError("本地没有这只股票，先在总览监控它")
+        lab_result = lab(store, code, "1d", costs(), 100_000, None, None)
+        account = plan_account(code)
+        price = float(store.candles(code, "1d")[-1]["c"]) if store.candles(code, "1d") else 0
+        options = option_candidates(client, code, price) if client.connected and price else {
+            "ok": False, "note": "没有连接 OpenD，读不到期权报价", "contracts": []}
+        ctx = build_context(store, code, costs(), account, options, lab_result)
+        rule = rule_plan(ctx)
+        prompt = build_plan_prompt(store, code, ctx)
+        out = {"code": code, "name": ctx["name"], "context": public_context(ctx), "rule": rule,
+               "prompt": prompt, "ai": False, "issues": [], "raw": "", "model": "", "created": int(time.time())}
+        if ai.ready():
+            try:
+                raw = ai.plan(prompt)
+                out["raw"] = raw
+                plan, issues = parse_plan(raw, ctx, rule)
+                out.update(ai=True, plan=plan, issues=issues, model=config.data.get("ai_model") or "")
+            except (AIError, ValueError) as exc:
+                out["issues"] = [f"AI 没给出可用结果（{exc}），下面是程序规则的方案"]
+                out["plan"] = rule
+        else:
+            out["issues"] = ["还没设置 AI（设置页填 DeepSeek 地址、密钥和模型），下面是程序规则的方案"]
+            out["plan"] = rule
+        out["agree"] = agreement(out["plan"], rule)
+        out["seconds"] = round(time.time() - started, 1)
+        plan_cache[code] = out
+        return out
+
+    @app.post("/api/ai/plan")
+    async def ai_plan(request: Request):
+        body = await _json(request)
+        code = str(body.get("code") or "")
+        return dump(await asyncio.to_thread(build_plan, code))
+
+    @app.get("/api/ai/plan")
+    def last_plan(code: str):
+        return dump(plan_cache.get(code) or {"empty": True})
 
     @app.post("/api/ai/brief")
     async def brief():
