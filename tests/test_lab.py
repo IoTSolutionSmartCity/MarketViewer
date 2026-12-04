@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from app.config import DEFAULTS
-from app.lab import run_lab
+from app.lab import choose_applied, run_lab
 from app.plans import SignalBook, all_specs, spec_id, validate
 from app.prompt import build_prompt, parse_strategy
 from app.service import anchor_perf, make_anchor, normalize_code
@@ -86,3 +86,13 @@ def test_prompt_has_data_rules_and_format(tmp_path):
     assert parse_strategy("推荐策略ID: wait", prompt["allowed"]) == "wait"
     assert normalize_code("700") == "HK.00700"
     assert normalize_code("aapl") == "US.AAPL"
+
+
+def test_applied_plan_must_make_money_and_beat_holding():
+    ranking = [
+        {"id": "a", "holds": True, "beats_hold": False},
+        {"id": "b", "holds": False, "beats_hold": True},
+        {"id": "c", "holds": True, "beats_hold": True},
+    ]
+    assert choose_applied(ranking)["id"] == "c"
+    assert choose_applied([{"id": "a", "holds": True, "beats_hold": False}]) is None

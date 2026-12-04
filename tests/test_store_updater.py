@@ -80,6 +80,18 @@ def test_raw_prices_adjusted_by_ratio(tmp_path):
     assert store.raw_candles("HK.00700", "1d")[0]["c"] == 10
 
 
+def test_drop_history_removes_bars(tmp_path):
+    store = Store(tmp_path / "m.db")
+    store.upsert_stock("US.AMD", "AMD", 1, 1)
+    store.upsert_candles("US.AMD", "1d", [
+        {"ts": 1, "o": 1, "h": 1, "l": 1, "c": 1, "v": 1, "turnover_rate": 0},
+    ])
+    store.mark_updated("US.AMD")
+    store.drop_history("US.AMD")
+    assert store.candles("US.AMD", "1d") == []
+    assert store.stock("US.AMD")["last_update"] is None
+
+
 def test_watchlist_keeps_local_holdings(tmp_path):
     store = Store(tmp_path / "m.db")
     store.upsert_stock("HK.00700", "腾讯", 100, 0)

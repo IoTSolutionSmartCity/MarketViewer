@@ -133,9 +133,8 @@ MV.planPanel = (root, opts) => {
       </div>
       ${why ? `<p class="small">${MV.esc(why)}</p>` : ""}
       <div class="row"><span class="small muted" id="plMarkNote">${k === "1d" ? "正在把买卖点画到图上…" : "图上现在不是日线，切到日线才能对上这些买卖点。"}</span><span class="grow"></span>
-        <button class="sm" id="plAnchor" data-tip="从现在开始跟踪：如果按这个方案操作能赚多少。">⚓ 加锚点</button>
-        <a class="btn sm ghost" href="#/lab?code=${encodeURIComponent(code)}&k=1d">在模拟器里看</a></div>`;
-    MV.$("#plAnchor", root).onclick = () => opts.addAnchor(p.spec, res.ai ? "ai" : "rule", `AI 方案：${p.label}`);
+        <a class="btn sm ghost" href="#/lab?code=${encodeURIComponent(code)}&k=1d">在模拟器里看</a></div>
+      <p class="small muted" style="margin:8px 0 0">这里只对照。自动下单用个股页右侧验证通过的那一套，不能从这些候选里另选。</p>`;
     if (k !== "1d") return;
     try {
       const detail = await MV.api("/api/lab/plan", { body: { code, k: "1d", spec: p.spec } });

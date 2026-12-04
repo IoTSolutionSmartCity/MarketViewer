@@ -13,7 +13,7 @@ const MV = (window.MV = {
   KS: ["1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mo"],
   KNAME: { "1m": "1分", "5m": "5分", "15m": "15分", "30m": "30分", "1h": "1小时", "1d": "日线", "1w": "周线", "1mo": "月线" },
   STATE_NAME: { up: "上涨趋势", down: "下跌趋势", range: "震荡", squeeze: "收口", neutral: "不明" },
-  PAGE_NAME: { dash: "总览", stock: "个股", lab: "模拟器", library: "策略库", trade: "交易", connect: "连接", settings: "设置" },
+  PAGE_NAME: { dash: "总览", pick: "选股", stock: "个股", lab: "模拟器", library: "策略库", trade: "交易", connect: "连接", settings: "设置" },
 });
 
 MV.esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -227,7 +227,8 @@ MV.paintStatus = (status) => {
   const up = status.updater;
   if (up) {
     const job = up.job;
-    const label = job ? `${job.code} · ${job.phase === "backfill" ? "补历史1分钟" : job.phase === "1m" ? "1分钟" : "日线"} · ${job.rows || 0} 根` : (up.task || "空闲");
+    const phaseName = { "1d": "日线", "1m": "1分钟", cover: "补日线", backfill: "补1分钟" };
+    const label = job ? `${job.code} · ${phaseName[job.phase] || "K线"} · ${job.rows || 0} 根${job.rate ? ` · ${job.rate}/秒` : ""}` : (up.task || "空闲");
     document.querySelector("#sideProgress").textContent = up.last_error ? `出错：${up.last_error}` : label;
     document.querySelector("#sideBar").classList.toggle("live", !!job);
     document.querySelector("#sideBar > i").style.width = job ? "100%" : "0%";
@@ -251,6 +252,7 @@ MV.route = () => {
     crumbs.innerHTML = `<b>${MV.esc(MV.PAGE_NAME[page])}</b>`;
   }
   const view = MV.view();
+  view.classList.remove("fill-page");
   view.innerHTML = MV.loading("加载中…");
   window.scrollTo(0, 0);
   MV.pages[page](view, MV.state.params).catch((error) => {

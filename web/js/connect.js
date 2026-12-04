@@ -38,8 +38,9 @@ MV.pages.connect = async (view) => {
           ${t.unlocked ? `<p class="small cyan" style="margin:0">本次已解锁。重启程序后需要重新解锁。</p>` : ""}
           <div>
             <h3>自动匹配到的账户</h3>
+            <p class="small muted" style="margin:0 0 8px">只用香港和美国。股票单进股票账户，期权单进期权账户。内地账户不使用。</p>
             ${t.accounts.length ? `<table><thead><tr><th>账户</th><th>市场</th><th>类型</th></tr></thead><tbody>
-              ${t.accounts.map((a) => `<tr><td class="mono">${MV.esc(a.acc_id)}</td><td>${MV.esc((a.markets || []).join(" / "))}</td><td>${MV.envTag(a.trd_env)} <span class="muted small">${MV.esc(a.sim_acc_type || "")}</span></td></tr>`).join("")}
+              ${t.accounts.map((a) => `<tr><td class="mono">${MV.esc(a.acc_id)}</td><td>${MV.esc((a.markets || []).join(" / "))}</td><td>${MV.envTag(a.trd_env)} <span class="muted small">${MV.esc({ STOCK: "股票", OPTION: "期权", STOCK_AND_OPTION: "股票和期权" }[a.sim_acc_type] || a.sim_acc_type || "")}</span></td></tr>`).join("")}
             </tbody></table>` : `<p class="muted small">${status.connected ? "这个模式下没有找到账户。" : "连接后显示。"}</p>`}
           </div>
         </div>

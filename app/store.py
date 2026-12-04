@@ -202,6 +202,18 @@ class Store:
             self._conn.commit()
         return len(payload)
 
+    def drop_history(self, code: str) -> None:
+        """Remove stored bars and the fit computed from them."""
+        with self._lock:
+            self._conn.execute("DELETE FROM candles WHERE code=?", (code,))
+            self._conn.execute("DELETE FROM fit_results WHERE code=?", (code,))
+            self._conn.execute(
+                "UPDATE stocks SET last_update=NULL, backfilled_1m=0 WHERE code=?",
+                (code,),
+            )
+            self._conn.commit()
+        self._factor_cache.pop(code, None)
+
     def delete_candles(self, code: str, k: str | None = None) -> None:
         with self._lock:
             if k:

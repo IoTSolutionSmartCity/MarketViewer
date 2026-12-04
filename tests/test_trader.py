@@ -6,7 +6,7 @@ import app.trader as trader_module
 from app.config import Config
 from app.futu_client import FutuError
 from app.store import Store
-from app.trader import Trader, exchange_now, is_option, pick_account
+from app.trader import Trader, account_cash, exchange_now, is_option, pick_account
 
 ACCOUNTS = [
     {"acc_id": 1, "trd_env": "REAL", "trdmarket_auth": ["HK", "US"], "acc_status": "ACTIVE"},
@@ -70,11 +70,20 @@ def _order(env, code="US.AAPL"):
     )
 
 
+def test_simulated_cash_ignores_na_buying_power():
+    assert account_cash({"available_funds": "N/A", "power": 0, "cash": 230992.1}) == 230992.1
+    assert account_cash({"available_funds": "N/A", "power": 0, "cash": -240978.4}) == -240978.4
+    assert account_cash({"available_funds": 5000, "cash": 9000}) == 5000
+
+
 def test_account_is_picked_from_mode_market_and_asset():
     assert pick_account(ACCOUNTS, "SIMULATE", "STOCK", "HK")["acc_id"] == 2
     assert pick_account(ACCOUNTS, "SIMULATE", "STOCK", "US")["acc_id"] == 3
     assert pick_account(ACCOUNTS, "SIMULATE", "OPTION", "US")["acc_id"] == 4
     assert pick_account(ACCOUNTS, "REAL", "STOCK", "US")["acc_id"] == 1
+    mainland = {"acc_id": 9, "trd_env": "SIMULATE", "trdmarket_auth": ["CN"], "sim_acc_type": "STOCK"}
+    assert pick_account(ACCOUNTS + [mainland], "SIMULATE", "STOCK", "HK")["acc_id"] == 2
+    assert pick_account([mainland], "SIMULATE", "STOCK", "") is None
     assert is_option("US.AAPL260116C200000")
     assert not is_option("US.AAPL")
 
@@ -178,17 +187,20 @@ def test_auto_order_uses_newest_price_and_stock_currency(tmp_path, monkeypatch):
     assert len(fake.placed) == 1
 
 
-def test_auto_waits_for_the_session_and_skips_stale_or_pending(tmp_path, monkeypatch):
+def test_simulated_auto_orders_even_when_closed_or_stale(tmp_path, monkeypatch):
     trader, fake, store = _auto_setup(tmp_path, monkeypatch)
     fake.session = "CLOSED"
     trader._auto_once()
-    assert fake.placed == [] and store.rules()[0]["last_signal_ts"] is None
-    fake.session = "AFTERNOON"
-    fake.open_orders = [{"code": "US.AAPL", "order_status": "SUBMITTED"}]
-    trader._auto_once()
-    assert fake.placed == []
+    assert len(fake.placed) == 1
+    assert fake.placed[0]["trd_env"] == "SIMULATE"
+    assert store.rules()[0]["last_signal_ts"] is not None
+
+    pending, pending_fake, _ = _auto_setup(tmp_path / "pend", monkeypatch)
+    pending_fake.open_orders = [{"code": "US.AAPL", "order_status": "SUBMITTED"}]
+    pending._auto_once()
+    assert pending_fake.placed == []
 
     stale, stale_fake, _ = _auto_setup(tmp_path / "old", monkeypatch, age_days=5)
     stale._auto_once()
-    assert stale_fake.placed == []
-    assert "太旧" in stale.status["auto_note"]
+    assert len(stale_fake.placed) == 1
+    assert "模拟账户" in stale.status["auto_note"]

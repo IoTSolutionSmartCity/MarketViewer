@@ -15,11 +15,23 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from .backtest import lot_of, market_of, trade_cost
+from .util import as_float
 from .futu_client import FutuError
 from .indicators import atr as atr_indicator
 from .plans import SignalBook, validate
 from .states import annotate
 from .strategies import BY_ID
+
+def account_cash(funds: dict) -> float:
+    """Buying power. Futu often returns the string N/A for available_funds on a simulated account."""
+    available = as_float(funds.get("available_funds"))
+    if available is not None:
+        return available
+    power = as_float(funds.get("power"))
+    if power is not None and power > 0:
+        return power
+    return as_float(funds.get("cash")) or 0.0
+
 
 OPTION_CODE = re.compile(r"^[A-Z]{2}\.[A-Z0-9]+\d{6}[CP]\d+$")
 AUTO_EVERY = 20.0
@@ -44,6 +56,13 @@ def is_option(code: str) -> bool:
     return bool(OPTION_CODE.match(str(code or "")))
 
 
+USED_MARKETS = ("HK", "US")
+
+
+def used_markets(account: dict) -> list[str]:
+    return [market for market in (account.get("trdmarket_auth") or []) if market in USED_MARKETS]
+
+
 def _sim_ok(account: dict, asset: str) -> bool:
     kind = str(account.get("sim_acc_type") or "")
     if kind in ("", "N/A", "STOCK_AND_OPTION"):
@@ -52,7 +71,7 @@ def _sim_ok(account: dict, asset: str) -> bool:
 
 
 def pick_account(accounts: list[dict], env: str, asset: str, market: str) -> dict | None:
-    pool = [row for row in accounts if row.get("trd_env") == env]
+    pool = [row for row in accounts if row.get("trd_env") == env and used_markets(row)]
     if env == "SIMULATE":
         pool = [row for row in pool if _sim_ok(row, asset)]
     if market in ("HK", "US"):
@@ -115,9 +134,9 @@ class Trader:
         return str(found["acc_id"]) if found else ""
 
     def mode_accounts(self) -> list[dict]:
-        rows = [row for row in self.accounts if row.get("trd_env") == self.env]
-        if self.env == "SIMULATE":
-            rows = [row for row in rows if _sim_ok(row, self.asset)]
+        """Hong Kong and US accounts only. Mainland accounts are not used."""
+        rows = [row for row in self.accounts if row.get("trd_env") == self.env and used_markets(row)]
+        rows.sort(key=lambda row: (0 if "HK" in used_markets(row) else 1, str(row.get("sim_acc_type") or "")))
         return rows
 
     def public_state(self) -> dict:
@@ -133,7 +152,7 @@ class Trader:
                 {
                     "acc_id": str(row.get("acc_id")),
                     "trd_env": row.get("trd_env"),
-                    "markets": row.get("trdmarket_auth") or [],
+                    "markets": used_markets(row),
                     "sim_acc_type": row.get("sim_acc_type"),
                 }
                 for row in self.mode_accounts()
@@ -292,8 +311,7 @@ class Trader:
     def _loss_hit(self) -> bool:
         limit = float(self.config.data.get("daily_loss_limit") or 0)
         if limit <= 0:
-            self.status["auto_note"] = "要先在交易页设置当日亏损上限，自动交易才会运行"
-            return True
+            return False
         worst = None
         seen = set()
         day = time.strftime("%Y-%m-%d")
@@ -325,10 +343,11 @@ class Trader:
 
     def _auto_once(self) -> None:
         self._sessions = None
+        limit = float(self.config.data.get("daily_loss_limit") or 0)
         for rule in self.store.rules():
             if not rule.get("enabled"):
                 continue
-            if rule.get("trd_env") == "REAL" and not self.real_auto_enabled:
+            if rule.get("trd_env") == "REAL" and (not self.real_auto_enabled or limit <= 0):
                 continue
             try:
                 self._rule(rule)
@@ -363,10 +382,12 @@ class Trader:
         if len(rows) < 60:
             return
         frame = pd.DataFrame(rows[-3000:]).reset_index(drop=True)
-        stale = self._stale(code, k, int(frame["ts"].iloc[-1]))
-        if stale:
-            self.status["auto_note"] = f"{code} {stale}，这一轮不下单"
-            return
+        simulate = rule.get("trd_env") != "REAL"
+        if not simulate:
+            stale = self._stale(code, k, int(frame["ts"].iloc[-1]))
+            if stale:
+                self.status["auto_note"] = f"{code} {stale}，这一轮不下单"
+                return
         states = annotate(frame)["states"] if spec.get("regime") else None
         signal = SignalBook(frame, states).build(spec)
         if len(signal) < 2:
@@ -375,11 +396,12 @@ class Trader:
         if rule.get("last_signal_ts") == signal_ts:
             return
         side_signal = int(signal[-2])
-        if side_signal != 0 and not self._in_session(code):
-            # Keep the signal; it is tried again once the regular session is open.
+        if side_signal != 0 and not simulate and not self._in_session(code):
+            self.status["auto_note"] = f"{code} 有信号，等开市后再下单"
             return
         self.store.set_rule_signal(code, rule["strategy"], k, signal_ts)
         if side_signal == 0:
+            self.status["auto_note"] = f"{code} 上一根没有买卖信号，每 20 秒会再查一次"
             return
         # The backtest fills at the next open, so use the newest price, not the signal bar's close.
         price = float(frame["c"].iloc[-1])
@@ -405,12 +427,15 @@ class Trader:
             qty = held
             side = "SELL"
         if qty <= 0:
+            self.status["auto_note"] = f"{code} 购买力不够，这次没有下单，还会继续检查"
             return
         self.place(
             code=code, side=side, qty=qty, price=price, order_type="NORMAL",
             trd_env=rule["trd_env"], acc_id=account,
             reason=f"自动 {rule.get('label') or rule['strategy']} 上一根K线信号", confirmed=True, source="auto",
         )
+        where = "模拟账户" if simulate else "真实账户"
+        self.status["auto_note"] = f"{code} 已向{where}提交{('买入' if side == 'BUY' else '卖出')} {qty:g} 股"
 
     def enter_now(self, code: str, k: str, label: str) -> dict | None:
         """Open a simulated position at the last close so an anchor starts today."""
@@ -427,7 +452,7 @@ class Trader:
         lot = lot_of(code, (self.store.stock(code) or {}).get("lot_size") or 0)
         qty = self._buy_qty(frame, "SIMULATE", account, code, price, lot)
         if qty <= 0:
-            raise PermissionError("模拟账户资金不够买一手")
+            raise PermissionError("模拟账户购买力不足，买不了一手。如果现金已经是负的，先在富途减掉一部分模拟持仓。")
         return self.place(
             code=code, side="BUY", qty=qty, price=price, order_type="NORMAL",
             trd_env="SIMULATE", acc_id=account,
@@ -448,7 +473,7 @@ class Trader:
         try:
             # Cash must be in the stock's currency, or US sizes come out about 7.8 times too big.
             funds = self.client.funds(trd_env, acc_id, currency="USD" if market_of(code) == "US" else "HKD")
-            cash = float(funds.get("available_funds") or funds.get("cash") or 0)
+            cash = account_cash(funds)
         except FutuError:
             return 0
         if cash <= 0 or price <= 0:

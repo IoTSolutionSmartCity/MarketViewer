@@ -57,6 +57,25 @@ def test_turns_explain_themselves_with_prices():
     assert all(turn.get("why") and any(ch.isdigit() for ch in turn["why"]) for turn in turns)
 
 
+def test_scan_falls_back_to_setups_that_might_trend():
+    from app.service import choose_scan
+
+    check = lambda ok, key, text: {"id": key, "ok": ok, "text": text}
+    trend = choose_scan([
+        {"code": "A", "status": "near", "checks": []},
+        {"code": "B", "status": "no", "checks": [check(True, "stack", "均线"), check(True, "rising", "抬高")]},
+    ])
+    assert [row["code"] for row in trend["active"]] == ["A"]
+    assert trend["later"] == []
+    quiet = choose_scan([
+        {"code": "C", "status": "no", "checks": [check(True, "stack", "均线"), check(False, "rising", "还没抬高"), check(True, "liquid", "波幅够")]},
+        {"code": "D", "status": "no", "checks": [check(True, "stack", "均线")]},
+    ])
+    assert quiet["active"] == []
+    assert quiet["later"][0]["code"] == "C"
+    assert quiet["later"][0]["missing"] == ["还没抬高"]
+
+
 def test_plan_says_why_there_is_nothing_to_buy_when_one_lot_is_too_big():
     from app.options import build_structures
 

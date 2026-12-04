@@ -279,23 +279,7 @@ MV.pages.lab = async (view, params) => {
         <div><div class="k">成交笔数 / 胜率</div><div class="v">${MV.num(d.stats.n, 0)} / ${MV.pct(d.stats.win_rate, 0, false)}</div></div>
         <div><div class="k">现在</div><div class="v">${d.open ? `<span class="tag up">持有中 ${MV.pct(d.open.pnl_pct, 1)}</span>` : `<span class="tag">空仓</span>`}</div></div>
       </div>
-      <div class="row" style="margin-top:12px">
-        <button class="sm primary" id="planAnchor" data-tip="从最新一根K线开始跟踪这个方案的收益。">⚓ 加锚点</button>
-        <button class="sm" id="planSim" data-tip="加锚点并接到模拟账户自动交易。">接到模拟交易</button>
-      </div>`;
-    const add = async () => MV.api("/api/anchors", { body: { code: local.code, k: local.k, spec: d.spec, source: "lab", note: "模拟器" } });
-    MV.$("#planAnchor").onclick = async () => {
-      try { await add(); MV.toast("已加锚点，在总览和个股页可以看到它的收益"); } catch (error) { MV.toast(error.message, true); }
-    };
-    MV.$("#planSim").onclick = async () => {
-      try {
-        const anchor = await add();
-        const buyNow = confirm("在模拟账户按这个方案自动交易。\n\n要不要现在就按最新收盘价买入？\n确定 = 现在买入；取消 = 等下一个买入信号");
-        const res = await MV.api("/api/anchors/simulate", { body: { id: anchor.id, buy_now: buyNow } });
-        MV.toast(res.order ? "已在模拟账户下单并开启自动规则" : "已开启模拟账户自动规则");
-        if (res.note) MV.toast(res.note, true);
-      } catch (error) { MV.toast(error.message, true); }
-    };
+      <p class="small muted" style="margin:12px 0 0">模拟器用来验证。应用到这只股票请回到个股页，那里只会用后段又赚钱、又跑赢一直持有的那一套。</p>`;
   };
 
   const paintTrades = (charts) => {

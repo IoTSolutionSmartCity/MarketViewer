@@ -149,6 +149,18 @@ def evaluate_all(df: pd.DataFrame, code: str, costs: dict, lot: int, cash: float
     return {"results": results, "states": noted["states"], "turns": mark_turns(noted["turns"], noted["states"])}
 
 
+def forget_code(code: str) -> None:
+    """Drop in-memory results so a stock with deleted bars is not served from cache."""
+    from .switchmap import forget_switch_map
+    forget_switch_map(code)
+    for key in [key for key in _CACHE if key and key[0] == code]:
+        _CACHE.pop(key, None)
+    for key in [key for key in _LAB if key and key[0] == code]:
+        _LAB.pop(key, None)
+    for key in [key for key in LAST_STATE if key and key[0] == code]:
+        LAST_STATE.pop(key, None)
+
+
 def compute_fit(store, code: str, k: str, costs: dict, lot: int, cash: float = 100_000) -> dict | None:
     rows = store.candles(code, k)
     clipped = False
@@ -418,6 +430,40 @@ def lab_plan(store, code: str, k: str, spec: dict, costs: dict, cash: float,
 
 def latest_lab(code: str, k: str) -> dict | None:
     return _LAB.get((code, k, "latest"))
+
+
+def applied_plan(store, code: str, costs: dict, cash: float = 100_000) -> dict:
+    """The one combination a stock may trade: verified on daily bars, not hand-picked."""
+    from .lab import choose_applied
+
+    packed = lab(store, code, "1d", costs, cash, None, None)
+    if packed.get("empty"):
+        return {"ok": False, "code": code, "k": "1d", "message": packed.get("message") or "日线不够，还不能验证。"}
+    ranking = packed.get("ranking") or []
+    chosen = choose_applied(ranking)
+    passed = sum(1 for row in ranking if row.get("holds") and row.get("beats_hold"))
+    out = {
+        "ok": bool(chosen),
+        "code": code,
+        "k": "1d",
+        "checked": len(ranking),
+        "passed": passed,
+        "hold_test": (packed.get("hold") or {}).get("test"),
+    }
+    if not chosen:
+        out["message"] = "日线模拟跑完了。没有一套在后 30% 又赚钱、又跑赢一直持有，所以不会用到这只股票上。"
+        return out
+    out.update({
+        "id": chosen["id"],
+        "spec": chosen["spec"],
+        "label": chosen["label"],
+        "kind": chosen["kind"],
+        "kind_name": chosen["kind_name"],
+        "train": chosen["train"],
+        "test": chosen["test"],
+        "message": "",
+    })
+    return out
 
 
 def _downsample(points: list[dict], limit: int) -> list[dict]:
@@ -699,9 +745,9 @@ def progress(store, updater_status: dict) -> dict:
         code = stock["code"]
         day = store.bounds(code, "1d")
         minute = store.bounds(code, "1m")
-        if job.get("code") == code and job.get("phase") in ("1d", "1m"):
+        if job.get("code") == code and job.get("phase") in ("1d", "1m", "backfill", "cover"):
             status = "downloading"
-            part = 0.2 if job["phase"] == "1d" else 0.65
+            part = {"1d": 0.2, "cover": 0.4, "1m": 0.7, "backfill": 0.85}.get(job["phase"], 0.5)
         elif stock.get("last_update") and (day.get("n") or minute.get("n")):
             status = "done"
             part = 1.0
@@ -719,9 +765,13 @@ def progress(store, updater_status: dict) -> dict:
             "status": status,
             "phase": job.get("phase") if job.get("code") == code else None,
             "rows": job.get("rows") if job.get("code") == code else None,
+            "rate": job.get("rate") if job.get("code") == code else None,
             "bars_1d": day.get("n") or 0,
             "bars_1m": minute.get("n") or 0,
             "first_1d": date_str(day["first"]) if day.get("first") else None,
+            "last_1d": date_str(day["last"]) if day.get("last") else None,
+            "first_1m": date_str(minute["first"]) if minute.get("first") else None,
+            "last_1m": date_str(minute["last"]) if minute.get("last") else None,
             "backfilled": bool(stock.get("backfilled_1m")),
             "backfilling": job.get("code") == code and job.get("phase") == "backfill",
             "last_update": stock.get("last_update"),
@@ -736,6 +786,7 @@ def progress(store, updater_status: dict) -> dict:
         "active": job or None,
         "task": updater_status.get("task") or "",
         "error": updater_status.get("last_error") or "",
+        "last_ok": updater_status.get("last_ok"),
         "items": items,
     }
 
@@ -753,6 +804,47 @@ def normalize_code(text: str) -> str | None:
     if re.match(r"^[A-Z][A-Z.\-]{0,6}$", value):
         return f"US.{value}"
     return None
+
+
+_TREND_KEYS = ("stack", "rising", "above", "recent", "liquid")
+
+
+def choose_scan(rows: list[dict]) -> dict:
+    """Trends first. If none are underway, the closest setups that might become one."""
+    active = [row for row in rows if row.get("status") in ("match", "hold", "near")]
+    later = []
+    if not active:
+        ranked = []
+        for row in rows:
+            checks = row.get("checks") or []
+            ok = [item for item in checks if item.get("id") in _TREND_KEYS and item.get("ok")]
+            if len(ok) < 2:
+                continue
+            missing = [item["text"] for item in checks if item.get("id") in _TREND_KEYS and not item.get("ok")]
+            ranked.append({**row, "trend_n": len(ok), "missing": missing})
+        ranked.sort(key=lambda row: (-row["trend_n"], row.get("code") or ""))
+        later = ranked[:8]
+    return {"active": active, "later": later}
+
+
+def daily_scan(store) -> dict:
+    packed = screen_pullback(store)
+    picked = choose_scan(packed["rows"])
+    dates = [row.get("date") for row in packed["rows"] if row.get("date")]
+    if picked["active"]:
+        headline = "这些股票的日线已经走出强势结构。"
+    elif picked["later"]:
+        headline = "今天没有已经成形的趋势。下面是最接近的，缺的条件补上之后才可能变成趋势。"
+    else:
+        headline = "监控里的日线都还看不出这种趋势，也没有接近的。"
+    return {
+        "note": packed["note"],
+        "headline": headline,
+        "scanned": len(packed["rows"]),
+        "as_of": max(dates) if dates else None,
+        "active": picked["active"],
+        "later": picked["later"],
+    }
 
 
 def screen_pullback(store, code: str = "") -> dict:

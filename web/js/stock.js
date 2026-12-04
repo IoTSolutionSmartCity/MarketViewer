@@ -71,6 +71,8 @@ MV.pages.stock = async (view, params) => {
       </div>
       <span class="grow"></span>
       ${data.monitored ? "" : `<button id="monitorNow">加入监控</button>`}
+      <button id="buyNow" class="primary" data-tip="用当前模式的账户买入。模拟账户不花真钱。">买入</button>
+      <button id="sellNow" data-tip="卖出你账户里已有的股数。">卖出</button>
       <a class="btn" href="#/lab?code=${encodeURIComponent(code)}&k=${k}" data-tip="把所有策略和搭配在这只股票上跑一遍，找它的规律。">⚗ 在模拟器里找规律</a>
       <button class="primary" id="planBtn" data-tip="把走势、成交量、历史测试和你的持仓放在一起，给出方向、买卖规则、买多少和止损。没设置 AI 也能用。">✦ 生成投资方案</button>
     </div>
@@ -85,7 +87,7 @@ MV.pages.stock = async (view, params) => {
           <div class="toolbar">
             <span class="small muted">买卖点</span>
             <select id="markSel">
-              <option value="current">当前推荐：${MV.esc(cur.name)}</option>
+              <option value="current">对照：${MV.esc(cur.name)}（不下单）</option>
               <option value="none">不显示</option>
               ${lib.strategies.map((s) => `<option value="${s.id}">${MV.esc(s.name)}</option>`).join("")}
             </select>
@@ -110,6 +112,10 @@ MV.pages.stock = async (view, params) => {
             <span>无色 = 不明</span>
           </div>
         </section>
+        <section class="card" id="switchCard">
+          <div class="card-head"><h2>什么时候换策略</h2><span class="sub">走势一变就换上一套组合。用哪一套，只看前 70% 的日线；后 30% 用来检查这次更换还赚不赚钱</span></div>
+          <div id="switchBody">${MV.loading("正在按走势计算每套组合…")}</div>
+        </section>
         <section class="card" id="planCard"></section>
         <section class="card" id="aiCard">
           <div class="card-head"><h2>问 AI</h2><span class="sub">${MV.state.status && MV.state.status.ai_ready ? "文字总结，可以继续追问" : "还没设置 AI —— 会先用程序规则给建议，<a href='#/settings'>去设置</a>"}</span>
@@ -120,28 +126,16 @@ MV.pages.stock = async (view, params) => {
           <form class="row" id="chatForm" style="margin-top:10px"><input class="grow" name="q" placeholder="继续问 AI，例如：如果跌破 20 日线怎么办？"><button type="submit">提问</button></form>
         </section>
         <section class="card flush">
-          <div class="card-head"><h2>策略适配表</h2><span class="sub">每个策略在每种走势下，历史上平均一笔赚或亏多少（· 后面是笔数，✓ = 笔数够多）。只用后 30% 的K线评估，● 是现在的走势</span></div>
+          <div class="card-head"><h2>策略适配表</h2><span class="sub">单个策略的对照，不拿来下单。· 后面是笔数，✓ = 笔数够多。只用后 30% 的K线，● 是现在的走势</span></div>
           <div class="table-wrap" id="fit"></div>
           ${MV.banner(data.disclaimer)}
         </section>
       </div>
       <div class="stack">
         <section class="card glow" id="nowCard"></section>
-        <section class="card">
-          <div class="card-head"><h2>现在更贴的策略</h2><span class="sub">在现在这种走势下，历史上表现最好的一套买卖规则</span></div>
-          <div style="font-size:16px;font-weight:600"><a href="#/library?s=${encodeURIComponent(cur.strategy)}&code=${encodeURIComponent(code)}" data-tip="打开策略库，用这只股票一笔一笔讲它为什么买、为什么卖。">${MV.esc(cur.name)}</a> <span class="tag">${MV.esc(cur.group)}</span></div>
-          <p class="help" style="margin:6px 0 10px">${MV.esc(cur.summary)}</p>
-          <div class="plan-grid">
-            <div><div class="k" data-tip="这个策略最近一次发出的是买还是卖，以及是哪一天。很久以前的买入信号不代表现在该买。">最近信号 ⓘ</div><div class="v"><span class="tag ${cur.signal === "买入" ? "up" : cur.signal === "卖出" ? "down" : ""}">${MV.esc(cur.signal)}</span> ${cur.signal_time ? MV.day(cur.signal_time) : ""}</div></div>
-            <div><div class="k" data-tip="历史上按这个策略做，平均每一笔赚或亏百分之多少（已扣手续费）。正数才值得考虑。后面是一共做了几笔。">平均每笔 / 笔数 ⓘ</div><div class="v ${MV.cls(cur.expectancy)}">${MV.pct(cur.expectancy)} / ${MV.num(cur.n, 0)}</div></div>
-            <div><div class="k">参考买入价</div><div class="v">${MV.num(cur.entry, 3)}</div></div>
-            <div><div class="k" data-tip="跌到这个价就认错卖出，把亏损限制住。按这只股票平时的波动算：趋势策略留 2 倍波动（ATR），回归策略留 1.5 倍。">止损参考 ⓘ</div><div class="v down">${MV.num(cur.stop, 3)}</div></div>
-            <div><div class="k" data-tip="涨到这里可以考虑卖出一部分。趋势策略按止损距离的 2 倍算，回归策略看布林中轨。">目标参考 ⓘ</div><div class="v up">${MV.num(cur.target, 3)}</div></div>
-            <div><div class="k" data-tip="按这个数量买，万一跌到止损价卖出，亏掉的大约是总资产的 1%。">建议数量 ⓘ</div><div class="v">${MV.num(cur.qty, 0)}</div></div>
-          </div>
-          <p class="small ${cur.too_few ? "amber" : "muted"}" style="margin:10px 0 0">${cur.too_few ? `可靠程度低：历史上只成交了 ${MV.num(cur.n, 0)} 笔，不到 30 笔，可能只是碰巧。当参考，不要当结论。` : `可靠程度：历史上成交了 ${MV.num(cur.n, 0)} 笔，样本够用。过去有效不代表以后有效。`}</p>
-          <p class="small muted" style="margin:6px 0 0">什么时候会失灵：${MV.esc(cur.fails)}</p>
-          <div class="row" style="margin-top:12px"><button class="sm" id="anchorCur" data-tip="不花钱的跟踪：从现在这根K线开始记账，以后回来看如果真按这个策略做，赚了还是亏了。">⚓ 以这个策略加锚点</button></div>
+        <section class="card" id="applied">
+          <div class="card-head"><h2>这只股票用的组合</h2><span class="sub">日线模拟验证通过才用，不用手选</span></div>
+          <div id="appliedBody">${MV.loading("正在用日线把全部进出搭配跑一遍…")}</div>
         </section>
         <section class="card flush">
           <div class="card-head"><h2>转折点</h2><span class="sub">走势可能变方向的日子 · 点一下跳到图上那一天并看原因</span></div>
@@ -154,12 +148,35 @@ MV.pages.stock = async (view, params) => {
             <button class="sm" id="showPull" data-tip="在图上打开 9/21/50 均线，并把买卖点换成这套策略。">在图上看</button></div>
           <div id="pullBody">${MV.loading("正在核对监控的股票…")}</div>
         </section>
-        <section class="card flush">
-          <div class="card-head"><h2>这只股票的锚点</h2></div>
-          <div class="table-wrap" id="anchorBox"></div>
-        </section>
       </div>
     </div>`;
+
+  const paintSwitch = (map) => {
+    const box = MV.$("#switchBody");
+    if (!box) return;
+    if (map.empty) { box.innerHTML = `<p class="muted">${MV.esc(map.message || "日线不够")}</p>`; return; }
+    const verdict = (rule) => (rule.train_bars < 20 ? `<span class="tag">前段日子太少</span>` : rule.confirmed ? `<span class="tag ok">后段仍更好</span>` : `<span class="tag amber">后段没保住</span>`);
+    box.innerHTML = `
+      <p>现在是<b>${MV.esc(map.now_state_name)}</b>，换挡表用「${MV.esc(map.now_label)}」。</p>
+      <p class="small muted">整张换挡表：前段 ${MV.pct(map.train_ret, 1)}，后段 <b class="${MV.cls(map.test_ret)}">${MV.pct(map.test_ret, 1)}</b>。同一段后段里一直持有是 ${MV.pct(map.hold_test, 1)}，${map.test_ret > map.hold_test ? "换挡表跑赢了一直持有" : "换挡表没有跑赢一直持有"}。前段挑出的单一最好组合（${MV.esc(map.single_label)}）后段是 ${MV.pct(map.single_test, 1)}。分界 ${MV.esc(map.split)}。</p>
+      <div class="table-wrap"><table><thead><tr><th>信号</th><th>换成</th><th class="num">前段</th><th class="num">后段</th><th class="num">后段一直持有</th><th>检验</th></tr></thead><tbody>
+        ${map.rules.map((rule) => `<tr><td>${MV.esc(rule.signal)}</td><td>${MV.esc(rule.label)}</td><td class="num ${MV.cls(rule.train_ret)}">${MV.pct(rule.train_ret, 1)}</td><td class="num ${MV.cls(rule.test_ret)}">${MV.pct(rule.test_ret, 1)}</td><td class="num ${MV.cls(rule.hold_test)}">${MV.pct(rule.hold_test, 1)}</td><td>${verdict(rule)}</td></tr>`).join("")}
+      </tbody></table></div>
+      <h3 style="margin:14px 0 6px">每一段里，事后看哪套最赚</h3>
+      <p class="small muted">「换挡表会用」是只看前 70% 定下来的。「事后最好」要等这段走完才知道，用来对照，不能当成当时就能选中。点一行跳到那段的开头。</p>
+      <div class="table-wrap"><table><thead><tr><th>时间</th><th>走势</th><th>事后最好</th><th>换挡表会用</th></tr></thead><tbody>
+        ${map.segments.map((seg) => `<tr class="click" data-ts="${seg.start_ts}"><td class="mono">${MV.esc(seg.start)} → ${MV.esc(seg.end)}</td><td>${MV.stateTag(seg.state)} <span class="muted">${seg.bars} 根</span></td><td>${MV.esc(seg.best_label)} <b class="${MV.cls(seg.best_ret)}">${MV.pct(seg.best_ret, 1)}</b></td><td>${MV.esc(seg.mapped_label)} <span class="${MV.cls(seg.mapped_ret)}">${MV.pct(seg.mapped_ret, 1)}</span>${seg.in_test ? ` <span class="tag">后段</span>` : ""}</td></tr>`).join("")}
+      </tbody></table></div>`;
+    MV.$$("#switchBody tr.click").forEach((tr) => tr.onclick = () => {
+      const charts = [main.chart].concat(sub ? [sub.chart] : []);
+      MV.charts.focus(charts, data.candles, Number(tr.dataset.ts), 20, 50);
+      MV.$("#chart").scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  };
+  MV.api(`/api/switchmap?code=${encodeURIComponent(code)}`).then(paintSwitch).catch((error) => {
+    const box = MV.$("#switchBody");
+    if (box) box.innerHTML = `<p class="error small">${MV.esc(error.message)}</p>`;
+  });
 
   wireK(view, code);
   if (MV.$("#monitorNow")) MV.$("#monitorNow").onclick = async () => {
@@ -328,7 +345,7 @@ MV.pages.stock = async (view, params) => {
   const byStrategy = {};
   for (const row of data.fit) (byStrategy[row.strategy] = byStrategy[row.strategy] || {})[row.state] = row;
   MV.$("#fit").innerHTML = `<table><thead><tr><th>策略</th>${states.map((s) => `<th class="num" style="${s === data.state ? "color:var(--cyan)" : ""}">${s === "ALL" ? "全部" : MV.STATE_NAME[s]}${s === data.state ? " ●" : ""}</th>`).join("")}<th>参数</th></tr></thead><tbody>
-    ${Object.entries(byStrategy).map(([sid, cells]) => `<tr class="${sid === cur.strategy ? "sel" : ""}">
+    ${Object.entries(byStrategy).map(([sid, cells]) => `<tr>
       <td data-tip="${MV.esc((lib.strategies.find((s) => s.id === sid) || {}).summary || "")}">${MV.esc(strategyNames[sid] || sid)}</td>
       ${states.map((s) => {
         const c = cells[s];
@@ -338,20 +355,58 @@ MV.pages.stock = async (view, params) => {
       <td class="muted small">${MV.esc(Object.entries((cells.ALL || {}).params || {}).map(([a, b]) => `${a}=${b}`).join(" "))}</td>
     </tr>`).join("")}</tbody></table>`;
 
-  /* anchors */
-  const loadAnchors = async () => {
-    const list = await MV.api(`/api/anchors?code=${encodeURIComponent(code)}`);
-    MV.$("#anchorBox").innerHTML = MV.anchorTable(list, false);
-    MV.wireAnchors(MV.$("#anchorBox"), loadAnchors);
+  let applied = null;
+  const paintApplied = (rules, note) => {
+    const mine = (rules || []).filter((rule) => rule.code === code);
+    const running = mine.map((rule) => `<div class="spread"><span>${MV.envTag(rule.trd_env)} ${MV.esc(rule.label || rule.strategy)} · ${MV.esc(MV.KNAME[rule.k] || rule.k)} ${rule.enabled ? `<span class="tag ok">盯着</span>` : `<span class="tag">已停</span>`}</span>${rule.enabled ? `<button class="sm" data-stop='${MV.esc(JSON.stringify({ code: rule.code, spec: rule.spec || rule.strategy, k: rule.k, trd_env: rule.trd_env }))}'>停止</button>` : ""}</div>`).join("");
+    const pairNote = `<p class="small muted" style="margin:8px 0 0">一套组合同一时间是一个进场配一个出场。模拟器已经把这些两两搭配都比过，不是只有一对。走势从上涨换成震荡时，左边「什么时候换策略」会换成另一套，那是另一对。图上的转折点只标可能转向的日子，不参与搭配。</p>`;
+    let body;
+    if (!applied) {
+      body = `<p class="muted small">还没有结果。</p>`;
+    } else if (!applied.ok) {
+      body = `<p>${MV.esc(applied.message || "没有验证通过的组合。")}</p>${pairNote}<p class="small muted">没有通过的组合，这里不会自动下单。</p>`;
+    } else {
+      const t = applied.test || {};
+      const train = applied.train || {};
+      body = `
+        <p class="small muted">用前 70% 的日线排名，后 30% 还要赚钱，并且跑赢一直持有，才用在这只股票上。${applied.passed} 套通过，用其中前段排名最前的这一套。</p>
+        <div style="font-size:16px;font-weight:600;margin-top:8px">${MV.esc(applied.label)}</div>
+        <span class="tag violet">${MV.esc(applied.kind_name || "")}</span>
+        <div class="plan-grid" style="margin-top:10px">
+          <div><div class="k">后 30% 收益</div><div class="v ${MV.cls(t.ret)}">${MV.pct(t.ret, 1)}</div></div>
+          <div><div class="k">后段笔数 / 胜率</div><div class="v">${MV.num(t.n, 0)} / ${MV.pct(t.win_rate, 0, false)}</div></div>
+          <div><div class="k">前 70% 收益</div><div class="v ${MV.cls(train.ret)}">${MV.pct(train.ret, 1)}</div></div>
+          <div><div class="k">后段一直持有</div><div class="v ${MV.cls(applied.hold_test)}">${MV.pct(applied.hold_test, 1)}</div></div>
+        </div>
+        ${pairNote}
+        <div class="row" style="margin-top:10px">
+          <div class="seg" id="autoEnv"><button type="button" data-v="SIMULATE" class="on">模拟</button><button type="button" data-v="REAL">真实</button></div>
+          <button class="primary" id="autoStart">按这套自动跑</button>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">自动下单看日线，每 20 秒检查上一根已经走完的K线。模拟账户马上开始；真实账户还要先解锁，并在交易页打开自动交易和亏损上限。同一只股票上以前手选的规则会停掉。</p>`;
+    }
+    MV.$("#appliedBody").innerHTML = body + (note ? `<p class="small amber" style="margin:8px 0 0">${MV.esc(note)}</p>` : "") + (running ? `<div class="stack" style="gap:6px;margin-top:10px">${running}</div>` : "");
+    let env = "SIMULATE";
+    MV.$$("#autoEnv button").forEach((b) => b.onclick = () => {
+      env = b.dataset.v;
+      MV.$$("#autoEnv button").forEach((x) => x.classList.toggle("on", x === b));
+    });
+    if (MV.$("#autoStart")) MV.$("#autoStart").onclick = async () => {
+      if (env === "REAL" && !confirm(`用真实账户按验证过的组合自动买卖 ${code}。这会花真钱。确定吗？`)) return;
+      try {
+        const res = await MV.api("/api/applied/start", { body: { code, trd_env: env } });
+        paintApplied(res.rules, res.note);
+        MV.toast(env === "REAL" ? "已开始，真实账户会按这套自动下单" : "已开始，模拟账户会按这套自动检查并下单");
+      } catch (error) { MV.toast(error.message, true); }
+    };
+    MV.$$("#applied [data-stop]").forEach((b) => b.onclick = async () => {
+      const body = JSON.parse(b.dataset.stop);
+      try {
+        const list = await MV.api("/api/rules", { body: { ...body, enabled: false } });
+        paintApplied(list, "已停止");
+      } catch (error) { MV.toast(error.message, true); }
+    });
   };
-  MV.$("#anchorBox").innerHTML = MV.anchorTable(data.anchors || [], false);
-  MV.wireAnchors(MV.$("#anchorBox"), loadAnchors);
-  const addAnchor = async (spec, source, note = "") => {
-    await MV.api("/api/anchors", { body: { code, k, spec, source, note } });
-    MV.toast("已加锚点：从现在开始跟踪收益");
-    loadAnchors();
-  };
-  MV.$("#anchorCur").onclick = () => addAnchor({ entry: cur.strategy }, "rule");
 
   /* plain-language reading of the latest bar */
   const now = MV.guide.readings(data, null, NOW_FAMILIES.map(([fam]) => fam)).out;
@@ -368,10 +423,48 @@ MV.pages.stock = async (view, params) => {
     <p class="small muted" style="margin:10px 0 0">这些只是在描述已经发生的价格，不是在预测明天。</p>`;
   MV.$$("#nowCard .now-row").forEach((el) => el.onclick = () => MV.guide.open(el.dataset.fam, data));
 
-  /* investment plan */
+  /* verified combination */
+  const showAppliedMarks = async (plan) => {
+    if (!plan || !plan.ok || k !== "1d") return;
+    if ((localStorage.getItem("mv-marks") || "current") !== "current" && markMode !== "current") return;
+    try {
+      const detail = await MV.api("/api/lab/plan", { body: { code, k: "1d", spec: plan.spec } });
+      const sel = MV.$("#markSel");
+      if (!sel || !document.body.contains(sel)) return;
+      const old = sel.querySelector('option[value="plan"]');
+      if (old) old.remove();
+      planMarks = detail.markers || null;
+      sel.insertAdjacentHTML("afterbegin", `<option value="plan">验证过的组合</option>`);
+      markMode = "plan";
+      sel.value = "plan";
+      paintMarks();
+    } catch (_error) { /* chart marks are optional */ }
+  };
+  Promise.all([
+    MV.api("/api/rules"),
+    MV.api(`/api/applied?code=${encodeURIComponent(code)}`),
+  ]).then(([rules, plan]) => {
+    applied = plan;
+    paintApplied(rules, "");
+    showAppliedMarks(plan);
+  }).catch((error) => {
+    const box = MV.$("#appliedBody");
+    if (box) box.innerHTML = `<p class="error small">${MV.esc(error.message)}</p>`;
+  });
+
   const ticket = MV.orderTicket(MV.$("#ticket"), { code, price: data.price, qty: cur.qty, trading });
+  const tradeThis = (side) => {
+    ticket.setSide(side);
+    if (side === "SELL" && ticket.canSell > 0) ticket.setQty(ticket.canSell);
+    if (side === "BUY" && ticket.coverQty > 0) ticket.setQty(ticket.coverQty);
+    MV.$("#ticket").scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  MV.$("#buyNow").onclick = () => tradeThis("BUY");
+  MV.$("#sellNow").onclick = () => tradeThis("SELL");
+  const asked = (params.get("side") || "").toUpperCase();
+  if (asked === "BUY" || asked === "SELL") ticket.whenHeld(() => tradeThis(asked));
   const planPanel = MV.planPanel(MV.$("#planCard"), {
-    code, k, addAnchor,
+    code, k,
     onMarks: (markers, label) => {
       const sel = MV.$("#markSel");
       const old = sel.querySelector('option[value="plan"]');
@@ -406,17 +499,13 @@ MV.pages.stock = async (view, params) => {
       const pickName = sid && sid !== "wait" ? strategyNames[sid] : null;
       body.innerHTML = `<div class="ai-text">${MV.esc(res.text)}</div>
         <div class="ai-pick">
-          ${pickName ? `<span>${res.ai ? "AI" : "程序"}建议：<b class="cyan">${MV.esc(pickName)}</b></span>
-            <button class="sm primary" id="aiAnchor">⚓ 加「${MV.esc(pickName)}」锚点</button>`
-            : `<span class="muted">${res.ai ? "AI 建议观望（wait），或没有给出可识别的策略 ID。" : "程序没有找到可靠的策略，建议观望。"}</span>`}
-          ${res.local && res.local.strategy && res.local.strategy !== sid && res.local.strategy !== "wait" ? `<span class="small muted">适配表的选择：${MV.esc(strategyNames[res.local.strategy])}</span>
-            <button class="sm" id="ruleAnchor">加这个锚点</button>` : ""}
+          ${pickName ? `<span>${res.ai ? "AI" : "程序"}提到：<b class="cyan">${MV.esc(pickName)}</b></span>`
+            : `<span class="muted">${res.ai ? "AI 建议观望，或没有给出可识别的策略。" : "程序没有找到可靠的单一策略。"}</span>`}
+          <span class="small muted">自动下单只用右侧验证过的组合，不按这段文字下单。</span>
         </div>
         <p class="small muted" style="margin:8px 0 0">${MV.esc(res.disclaimer)}</p>`;
       chat.length = 0;
       chat.push({ role: "assistant", content: res.text });
-      if (MV.$("#aiAnchor")) MV.$("#aiAnchor").onclick = () => addAnchor({ entry: sid }, res.ai ? "ai" : "rule", res.ai ? "AI 总结推荐" : "");
-      if (MV.$("#ruleAnchor")) MV.$("#ruleAnchor").onclick = () => addAnchor({ entry: res.local.strategy }, "rule");
     } catch (error) {
       body.innerHTML = `<p class="error">${MV.esc(error.message)}</p>`;
     }
@@ -465,6 +554,7 @@ MV.orderTicket = (root, { code = "", price = "", qty = "", trading }) => {
       </div>
       <label class="field">类型<select name="order_type"><option value="NORMAL">限价</option><option value="MARKET">市价</option></select></label>
       <button type="submit" class="${env === "REAL" ? "danger" : "primary"}">预览订单</button>
+      <p class="small muted" id="posNote">正在读取持仓…</p>
       <div id="preview"></div>
     </form>`;
   let side = "BUY";
@@ -501,7 +591,43 @@ MV.orderTicket = (root, { code = "", price = "", qty = "", trading }) => {
       box.innerHTML = `<p class="error small">${MV.esc(error.message)}</p>`;
     }
   };
+  const heldNote = { canSell: 0, coverQty: 0, loaded: false, wait: null };
+  MV.api("/api/orders/open").then((book) => {
+    const held = (book.positions || []).find((row) => row.code === code);
+    const qtyHeld = held ? Number(held.qty) || 0 : 0;
+    const can = held ? Number(held.can_sell_qty ?? held.qty) || 0 : 0;
+    heldNote.canSell = can > 0 ? can : 0;
+    heldNote.coverQty = qtyHeld < 0 ? Math.abs(qtyHeld) : 0;
+    const market = code.startsWith("HK.") ? "HK" : code.startsWith("US.") ? "US" : "";
+    const fund = (book.funds || []).find((row) => (row.markets || []).includes(market));
+    const cash = fund ? (Number.isFinite(Number(fund.available_funds)) ? Number(fund.available_funds) : Number(fund.cash)) : null;
+    const cashText = cash === null || Number.isNaN(cash) ? "" : `这个市场的模拟现金 ${MV.num(cash)}。`;
+    const note = MV.$("#posNote", root);
+    if (note) {
+    if (qtyHeld > 0) note.textContent = `持有 ${MV.num(qtyHeld, 0)} 股，可卖 ${MV.num(heldNote.canSell, 0)}。点「卖出」会填上可卖数量。${cashText}`;
+    else if (qtyHeld < 0) note.textContent = `空头 ${MV.num(qtyHeld, 0)} 股。点「买入」会填上平仓数量。${cashText}`;
+    else note.textContent = `账户里没有这只股票。卖出需要先有持仓。${cashText}${cash !== null && cash < 0 ? "现金是负的，新的买入会被拒绝。" : ""}`;
+    }
+    heldNote.loaded = true;
+    if (heldNote.wait) heldNote.wait();
+  }).catch(() => {
+    const note = MV.$("#posNote", root);
+    if (note) note.textContent = "";
+    heldNote.loaded = true;
+    if (heldNote.wait) heldNote.wait();
+  });
   return {
+    get canSell() { return heldNote.canSell; },
+    get coverQty() { return heldNote.coverQty; },
+    setSide,
+    setQty(qty) {
+      const form = MV.$("#orderForm", root);
+      if (form) form.qty.value = qty;
+    },
+    whenHeld(fn) {
+      if (heldNote.loaded) fn();
+      else heldNote.wait = fn;
+    },
     fill(leg) {
       const form = MV.$("#orderForm", root);
       form.code.value = leg.code;

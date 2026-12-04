@@ -1,18 +1,18 @@
 /* 交易: safety switches, auto rules, positions, open orders, order log, manual ticket. */
 MV.pages.trade = async (view) => {
-  const [status, book, rules, cfg, lib] = await Promise.all([
-    MV.api("/api/status"), MV.api("/api/orders/open"), MV.api("/api/rules"), MV.api("/api/config"), MV.library(),
+  const [status, book, rules, cfg] = await Promise.all([
+    MV.api("/api/status"), MV.api("/api/orders/open"), MV.api("/api/rules"), MV.api("/api/config"),
   ]);
   const t = status.trading;
   view.innerHTML = `
-    <div class="page-head"><div><h1>交易</h1><div class="sub">当前 ${t.env === "REAL" ? "真实" : "模拟"}账户 · ${t.asset === "OPTION" ? "期权" : "股票"}。账户号码按代码的市场自动选。</div></div>
+    <div class="page-head"><div><h1>交易</h1><div class="sub">自动买卖在个股页选好策略后开始。这一页只看持仓、订单，以及真实账户的安全开关。</div></div>
       <span class="grow"></span>${MV.envTag(t.env)}${MV.assetTag(t.asset)}<a class="btn sm" href="#/connect">切换模式</a></div>
     ${book.error ? `<p class="note" style="margin:0 0 12px;border-radius:8px">${MV.esc(book.error)}</p>` : ""}
-    <div class="grid cols-3" style="margin-bottom:14px">
+    <div class="grid cols-2" style="margin-bottom:14px">
       <section class="card">
         <h2>当日亏损上限</h2>
         <form id="limitForm" class="row" style="margin-top:10px"><input name="daily_loss_limit" type="number" step="any" value="${MV.esc(cfg.daily_loss_limit || 0)}" style="width:130px"><button type="submit">保存</button></form>
-        <p class="help" style="margin-top:8px">大于 0 之后自动交易才会运行。每个账户单独计算，按该账户自己的货币；任何一个账户当天亏到这条线，所有自动规则关闭，直到你手动恢复。读不到账户盈亏时，自动交易暂停。</p>
+        <p class="help" style="margin-top:8px">模拟账户不填也能自动跑。真实账户必须大于 0，任何一个账户当天亏到这条线，所有自动规则关闭。读不到账户盈亏时，自动交易暂停。</p>
         <p style="margin:8px 0 0">今日盈亏（最差的账户）<b class="num ${MV.cls(t.today_pl)}">${MV.num(t.today_pl)}</b></p>
         ${t.auto_note ? `<p class="small amber" style="margin:6px 0 0">${MV.esc(t.auto_note)}</p>` : ""}
       </section>
@@ -26,17 +26,9 @@ MV.pages.trade = async (view) => {
           <div class="spread"><span>亏损停止</span><span class="row">${t.loss_stopped ? `<span class="tag amber">生效</span><button class="sm" id="resumeLoss">解除</button>` : `<span class="tag">未触发</span>`}</span></div>
         </div>
       </section>
-      <section class="card" id="ticket"></section>
     </div>
     <section class="card flush" style="margin-bottom:14px">
-      <div class="card-head"><h2>自动规则</h2><span class="sub">每 20 秒检查一次上一根完成K线的信号。锚点的「接到模拟交易」也会出现在这里。</span></div>
-      <form id="ruleForm" class="toolbar">
-        <input name="code" placeholder="HK.00700" required style="width:130px">
-        <select name="strategy">${lib.strategies.map((s) => `<option value="${s.id}">${MV.esc(s.name)}</option>`).join("")}</select>
-        <select name="k">${MV.KS.map((k) => `<option value="${k}" ${k === "1d" ? "selected" : ""}>${MV.KNAME[k]}</option>`).join("")}</select>
-        <select name="trd_env"><option value="SIMULATE">模拟</option><option value="REAL">真实</option></select>
-        <button type="submit">添加规则</button>
-      </form>
+      <div class="card-head"><h2>正在自动跑</h2><span class="sub">在个股页开始。这里可以停止。</span></div>
       <div class="table-wrap" id="rules"></div>
     </section>
     <div class="grid cols-2" style="margin-bottom:14px">
@@ -50,7 +42,7 @@ MV.pages.trade = async (view) => {
       ${list.map((r) => `<tr><td class="code-cell"><a href="${MV.stockLink(r.code)}">${MV.esc(r.code)}</a></td><td class="wrap">${MV.esc(r.label || r.strategy)}</td><td>${MV.esc(MV.KNAME[r.k] || r.k)}</td>
         <td>${MV.envTag(r.trd_env)}</td><td class="muted">${r.last_signal_ts ? MV.day(r.last_signal_ts, true) : "—"}</td>
         <td>${r.enabled ? `<span class="tag ok">开</span>` : `<span class="tag">关</span>`}</td>
-        <td><button class="sm" data-toggle='${MV.esc(JSON.stringify({ code: r.code, spec: r.spec || r.strategy, k: r.k, trd_env: r.trd_env, enabled: !r.enabled }))}'>${r.enabled ? "关闭" : "打开"}</button></td></tr>`).join("")}
+        <td>${r.enabled ? `<button class="sm" data-toggle='${MV.esc(JSON.stringify({ code: r.code, spec: r.spec || r.strategy, k: r.k, trd_env: r.trd_env, enabled: false }))}'>关闭</button>` : `<a class="small" href="${MV.stockLink(r.code)}">到个股页</a>`}</td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">还没有自动规则。</div>`;
     MV.$$("#rules [data-toggle]").forEach((b) => b.onclick = async () => {
       try { paintRules(await MV.api("/api/rules", { body: JSON.parse(b.dataset.toggle) })); } catch (error) { MV.toast(error.message, true); }
@@ -69,21 +61,12 @@ MV.pages.trade = async (view) => {
   };
   if (MV.$("#resumeKill")) MV.$("#resumeKill").onclick = async () => { await MV.api("/api/trading/resume", { body: { kind: "kill" } }); MV.route(); };
   if (MV.$("#resumeLoss")) MV.$("#resumeLoss").onclick = async () => { await MV.api("/api/trading/resume", { body: { kind: "loss" } }); MV.route(); };
-  MV.$("#ruleForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    try {
-      paintRules(await MV.api("/api/rules", { body: { code: String(f.get("code")).toUpperCase(), strategy: f.get("strategy"), k: f.get("k"), trd_env: f.get("trd_env"), enabled: true } }));
-      MV.toast("规则已添加");
-    } catch (error) { MV.toast(error.message, true); }
-  };
-  MV.orderTicket(MV.$("#ticket"), { trading: t });
 };
 
 function positions(rows) {
   if (!rows.length) return `<div class="empty">没有持仓。</div>`;
-  return `<table><thead><tr><th>代码</th><th>名称</th><th class="num">数量</th><th class="num">成本</th><th class="num">现价</th><th class="num">盈亏</th><th class="num">盈亏比</th></tr></thead><tbody>
-    ${rows.map((p) => `<tr><td class="code-cell"><a href="${MV.stockLink(p.code)}">${MV.esc(p.code)}</a></td><td class="name-cell">${MV.esc(p.stock_name)}</td><td class="num">${MV.num(p.qty, 0)}</td><td class="num">${MV.num(p.cost_price, 3)}</td><td class="num">${MV.num(p.nominal_price, 3)}</td><td class="num ${MV.cls(p.pl_val)}">${MV.num(p.pl_val)}</td><td class="num ${MV.cls(p.pl_ratio)}">${MV.num(p.pl_ratio)}%</td></tr>`).join("")}
+  return `<table><thead><tr><th>代码</th><th>名称</th><th class="num">数量</th><th class="num">成本</th><th class="num">现价</th><th class="num">盈亏</th><th class="num">盈亏比</th><th></th></tr></thead><tbody>
+    ${rows.map((p) => `<tr><td class="code-cell"><a href="${MV.stockLink(p.code)}">${MV.esc(p.code)}</a></td><td class="name-cell">${MV.esc(p.stock_name)}</td><td class="num">${MV.num(p.qty, 0)}</td><td class="num">${MV.num(p.cost_price, 3)}</td><td class="num">${MV.num(p.nominal_price, 3)}</td><td class="num ${MV.cls(p.pl_val)}">${MV.num(p.pl_val)}</td><td class="num ${MV.cls(p.pl_ratio)}">${MV.num(p.pl_ratio)}%</td><td><a class="btn sm" href="${MV.stockLink(p.code)}&side=buy">买入</a> <a class="btn sm" href="${MV.stockLink(p.code)}&side=sell">卖出</a></td></tr>`).join("")}
   </tbody></table>`;
 }
 function openOrders(rows) {
@@ -94,7 +77,7 @@ function openOrders(rows) {
 }
 function logRows(rows) {
   if (!rows.length) return `<div class="empty">还没有记录。</div>`;
-  const SRC = { manual: "手动", auto: "自动", anchor: "锚点" };
+  const SRC = { manual: "手动", auto: "自动", anchor: "自动" };
   return `<table><thead><tr><th>时间</th><th>代码</th><th>方向</th><th class="num">数量</th><th class="num">价格</th><th>账户</th><th>来源</th><th>原因</th><th>状态</th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td class="muted">${MV.esc(new Date(r.ts * 1000).toLocaleString("zh-CN"))}</td><td class="code-cell">${MV.esc(r.code)}</td><td class="${r.side === "BUY" ? "up" : "down"}">${r.side === "BUY" ? "买" : "卖"}</td><td class="num">${MV.num(r.qty, 0)}</td><td class="num">${MV.num(r.price, 3)}</td><td>${MV.envTag(r.trd_env)} <span class="muted">${MV.esc(r.acc_id)}</span></td><td>${MV.esc(SRC[r.source] || r.source)}</td><td class="wrap small">${MV.esc(r.reason || "")}</td><td>${MV.esc(r.status)}</td></tr>`).join("")}
   </tbody></table>`;

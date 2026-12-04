@@ -148,6 +148,14 @@ def run_lab(frame: pd.DataFrame, code: str, costs: dict, lot: int = 0, cash: flo
     }
 
 
+def choose_applied(ranking: list[dict]) -> dict | None:
+    """Best plan on the first 70% that still made money and beat holding on the last 30%."""
+    for row in ranking:
+        if row.get("holds") and row.get("beats_hold"):
+            return row
+    return None
+
+
 def _public(row: dict) -> dict:
     return {key: value for key, value in row.items() if not key.startswith("_")}
 

@@ -17,6 +17,8 @@ DEFAULTS = {
     "ai_key": "",
     "ai_model": "",
     "update_interval_minutes": 15,
+    "coverage_start": "",
+    "coverage_end": "",
     "daily_loss_limit": 0,
     "up_is_red": True,
     "costs": {

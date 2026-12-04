@@ -29,6 +29,8 @@ from .service import (
     brief_text,
     compute_fit,
     dashboard_hint,
+    forget_code,
+    applied_plan,
     lab,
     lab_plan,
     latest_lab,
@@ -38,11 +40,13 @@ from .service import (
     normalize_watchlist,
     progress,
     search_local,
+    daily_scan,
     screen_pullback,
     session_name,
     stock_view,
 )
 from .store import Store
+from .switchmap import cached_switch_map
 from .strategies import BY_ID
 from .trader import Trader
 from .updater import Updater
@@ -375,17 +379,33 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
                 continue
             if not re.match(r"^[A-Za-z]{2,}\.[\w.\-]+$", code):
                 raise ValueError(f"「{code}」不是股票代码。代码要带市场，例如 HK.00700 或 US.AAPL")
+            monitored = 1 if item.get("monitored", True) else 0
             store.upsert_stock(
                 code,
                 item.get("name"),
                 int(item["lot_size"]) if item.get("lot_size") else None,
-                1 if item.get("monitored", True) else 0,
+                monitored,
             )
+            if not monitored:
+                updater.drop(code)
+                store.drop_history(code)
+                forget_code(code)
+                plan_cache.pop(code, None)
         return dump({"monitored": len(store.stocks(monitored_only=True))})
 
     @app.get("/api/progress")
     def get_progress():
-        return dump(progress(store, updater.snapshot()))
+        data = progress(store, updater.snapshot())
+        data["coverage_start"] = config.data.get("coverage_start") or ""
+        data["coverage_end"] = config.data.get("coverage_end") or ""
+        data["interval_minutes"] = config.data.get("update_interval_minutes") or 15
+        return dump(data)
+
+    @app.post("/api/progress/coverage")
+    async def set_coverage(request: Request):
+        body = await _json(request)
+        saved = updater.set_coverage(str(body.get("start") or ""), str(body.get("end") or ""))
+        return dump(saved)
 
     @app.get("/api/overview")
     def overview():
@@ -444,6 +464,28 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
                 **dashboard_hint(store, stock["code"]),
             })
         funds, positions, fund_error = mode_funds()
+        orders, order_error = [], ""
+        if client.connected and client.trade is not None:
+            done = {"FILLED_ALL", "CANCELLED_ALL", "CANCELLED_PART", "FAILED", "DISABLED", "DELETED", "FILL_CANCELLED"}
+            for account in trader.mode_accounts():
+                acc_id = str(account.get("acc_id"))
+                try:
+                    for row in client.orders(trader.env, acc_id):
+                        if str(row.get("order_status") or "") in done:
+                            continue
+                        orders.append({
+                            "code": row.get("code"),
+                            "name": row.get("stock_name"),
+                            "side": row.get("trd_side"),
+                            "status": row.get("order_status"),
+                            "qty": row.get("qty"),
+                            "price": row.get("price"),
+                            "dealt_qty": row.get("dealt_qty"),
+                            "acc_id": acc_id,
+                            "markets": [m for m in (account.get("trdmarket_auth") or []) if m in ("HK", "US")],
+                        })
+                except FutuError as exc:
+                    order_error = str(exc)
         return dump({
             "connected": client.connected,
             "error": client.error,
@@ -453,8 +495,9 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
             "rows": rows,
             "funds": funds,
             "positions": positions,
+            "orders": orders,
+            "order_error": order_error,
             "trading": trader.public_state(),
-            "anchors": anchors_with_perf(store, costs()),
             "disclaimer": DISCLAIMER,
         })
 
@@ -463,8 +506,56 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         if k not in KS:
             raise ValueError("不支持的周期")
         view = stock_view(store, code, k, costs(), cash_base())
-        view["anchors"] = anchors_with_perf(store, costs(), code)
         return dump(view)
+
+    @app.get("/api/applied")
+    async def applied(code: str):
+        """The daily combination this stock may use, after the later 30% still beat buy-and-hold."""
+        code = str(code or "").strip().upper()
+        if not code:
+            raise ValueError("先选股票")
+        return dump(await asyncio.to_thread(applied_plan, store, code, costs(), 100_000))
+
+    @app.post("/api/applied/start")
+    async def start_applied(request: Request):
+        """Turn on the verified daily combination. Other rules for this stock are stopped."""
+        body = await _json(request)
+        code = str(body.get("code") or "").strip().upper()
+        env = str(body.get("trd_env") or "SIMULATE")
+        if not code:
+            raise ValueError("先选股票")
+        if env not in ("SIMULATE", "REAL"):
+            raise ValueError("账户类型只能是模拟或真实")
+        if env == "REAL":
+            if trader.env != "REAL" or not trader.unlocked:
+                raise PermissionError("真实账户要先在连接页解锁，并把模式切到真实。")
+            if not trader.real_auto_enabled:
+                raise PermissionError("真实账户的自动交易开关是关的。先到交易页打开，才会用真钱自动下单。")
+            if not float(config.data.get("daily_loss_limit") or 0):
+                raise PermissionError("真实账户自动交易要先在交易页设置当日亏损上限。")
+        plan = await asyncio.to_thread(applied_plan, store, code, costs(), 100_000)
+        if not plan.get("ok"):
+            raise PermissionError(plan.get("message") or "这只股票还没有验证通过的组合")
+        spec = validate(plan["spec"])
+        sid = spec_id(spec)
+        for rule in store.rules():
+            if rule.get("code") == code and rule.get("enabled") and not (rule.get("strategy") == sid and rule.get("k") == "1d"):
+                store.save_rule(
+                    code, rule["strategy"], rule.get("k") or "1d", False, rule.get("trd_env") or "SIMULATE",
+                    rule.get("acc_id") or "", rule.get("spec"), rule.get("label"),
+                )
+        store.save_rule(code, sid, "1d", True, env, "", spec, plan.get("label") or spec_label(spec))
+        rule = next(row for row in store.rules() if row["code"] == code and row["strategy"] == sid and row["k"] == "1d")
+        await asyncio.to_thread(trader._rule, rule)
+        return dump({"rules": store.rules(), "plan": plan, "note": trader.status.get("auto_note") or ""})
+
+    @app.get("/api/switchmap")
+    async def switchmap(code: str):
+        return dump(await asyncio.to_thread(cached_switch_map, store, code, costs()))
+
+    @app.get("/api/scan")
+    def scan():
+        return dump(daily_scan(store))
 
     @app.get("/api/screen/pullback")
     def pullback_screen(code: str = ""):
@@ -563,7 +654,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
                     error = str(exc)
         _funds, positions, fund_error = mode_funds()
         return dump({
-            "open": live_orders, "log": store.orders(), "positions": positions,
+            "open": live_orders, "log": store.orders(), "positions": positions, "funds": _funds,
             "error": error or fund_error, "trading": trader.public_state(),
         })
 
@@ -583,6 +674,28 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
             bool(body.get("enabled")), env, "", spec, spec_label(spec),
         )
         return dump(store.rules())
+
+    @app.post("/api/rules/start")
+    async def start_rule(request: Request):
+        """Turn on automatic orders for one stock and check the latest bar immediately."""
+        body = await _json(request)
+        spec = validate(body.get("spec") or str(body.get("strategy") or ""))
+        env = str(body.get("trd_env") or "SIMULATE")
+        code = str(body.get("code") or "").strip().upper()
+        k = str(body.get("k") or "1d")
+        if not code:
+            raise ValueError("先选股票")
+        if env == "REAL":
+            if trader.env != "REAL" or not trader.unlocked:
+                raise PermissionError("真实账户要先在连接页解锁，并把模式切到真实。")
+            if not trader.real_auto_enabled:
+                raise PermissionError("真实账户的自动交易开关是关的。先到交易页打开，才会用真钱自动下单。")
+            if not float(config.data.get("daily_loss_limit") or 0):
+                raise PermissionError("真实账户自动交易要先在交易页设置当日亏损上限。")
+        store.save_rule(code, spec_id(spec), k, True, env, "", spec, spec_label(spec))
+        rule = next(row for row in store.rules() if row["code"] == code and row["strategy"] == spec_id(spec) and row["k"] == k)
+        await asyncio.to_thread(trader._rule, rule)
+        return dump({"rules": store.rules(), "note": trader.status.get("auto_note") or ""})
 
     def _order_args(body: dict) -> dict:
         return {
@@ -616,7 +729,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         return {"ok": True}
 
     def _prompt_for(code: str, k: str) -> dict:
-        prompt = build_prompt(store, code, k, latest_lab(code, k), anchors_with_perf(store, costs(), code))
+        prompt = build_prompt(store, code, k, latest_lab(code, k))
         if not prompt.get("ok"):
             raise ValueError(prompt.get("error") or "无法生成提示词")
         return prompt

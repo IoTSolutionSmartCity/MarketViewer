@@ -26,7 +26,7 @@ MV.pages.settings = async (view, params) => {
           </div>
         </section>
         <section class="card">
-          <div class="card-head"><h2>回测费用</h2><span class="sub">模拟器、适配表、锚点都按这里扣费</span></div>
+          <div class="card-head"><h2>回测费用</h2><span class="sub">模拟器和适配表按这里扣费</span></div>
           <div class="grid cols-2" style="gap:8px">
             ${field("hk_commission_rate", "港股佣金比例")}${field("hk_min_commission", "港股最低佣金")}
             ${field("hk_platform", "港股平台费（每笔）")}${field("hk_stamp_rate", "港股印花税率（买卖都收）")}

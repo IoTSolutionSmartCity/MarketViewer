@@ -73,6 +73,8 @@ class Updater:
         self._holding_found: set[str] = set()
         self._holding_ts = 0.0
         self._quota_ts = 0.0
+        self._cover_skip: set[str] = set()
+        self._dropped: set[str] = set()
         self.status = {
             "task": "",
             "last_error": "",
@@ -85,10 +87,15 @@ class Updater:
         job = self._job
         if job:
             request = job.get("request")
+            rows = 0 if request is None else len(request.rows)
+            started = float(job.get("started") or time.time())
+            elapsed = max(0.0, time.time() - started)
             out["job"] = {
                 "code": job.get("code"),
                 "phase": job.get("phase"),
-                "rows": 0 if request is None else len(request.rows),
+                "rows": rows,
+                "elapsed": round(elapsed, 1),
+                "rate": round(rows / elapsed, 1) if elapsed >= 0.5 and rows else 0,
             }
         else:
             out["job"] = None
@@ -146,6 +153,10 @@ class Updater:
             return self._holding_account()
         now = time.time()
         stocks = self.store.stocks()
+        cover = self._next_cover(now)
+        if cover:
+            self._start_cover(cover)
+            return self._advance()
         due = pick_due(stocks, now, self._interval(), self._fail_until)
         if due:
             self._start_update(due)
@@ -192,6 +203,7 @@ class Updater:
             "mode": "update",
             "request": self.client.open_history(code, "1d", start),
             "restarted": False,
+            "started": time.time(),
         }
         self.status["task"] = f"{code} 日线"
 
@@ -204,6 +216,9 @@ class Updater:
             return False
         end = date_str(int(first) - 86400)
         start = date_str(int(first) - 30 * 86400)
+        target = (self.config.data.get("coverage_start") or "").strip()
+        if target and start < target:
+            start = target
         if start >= end:
             self.store.set_backfilled(code, True)
             return False
@@ -214,13 +229,24 @@ class Updater:
             "request": self.client.open_history(code, "1m", start, end),
             "restarted": False,
             "before": first,
+            "started": time.time(),
         }
         self.status["task"] = f"{code} 补1分钟历史"
         return True
 
     def _advance(self) -> bool:
         job = self._job
+        if job.get("code") in self._dropped:
+            self._dropped.discard(job["code"])
+            self._job = None
+            self.status["task"] = ""
+            return True
         job["request"].fetch_page()
+        if job.get("code") in self._dropped:
+            self._dropped.discard(job["code"])
+            self._job = None
+            self.status["task"] = ""
+            return True
         if not job["request"].finished:
             return True
         rows = job["request"].rows
@@ -239,6 +265,7 @@ class Updater:
             last = self.store.bounds(code, "1m")["last"]
             start = days_ago(7) if not last else date_str(int(last))
             job["phase"] = "1m"
+            job["started"] = time.time()
             job["request"] = self.client.open_history(code, "1m", start)
             self.status["task"] = f"{code} 1分钟"
             return True
@@ -259,6 +286,13 @@ class Updater:
             self.status["last_ok"] = time.time()
             self.status["last_error"] = ""
             return True
+        if phase == "cover":
+            self._finish_cover(code, rows)
+            self._job = None
+            self.status["task"] = ""
+            self.status["last_ok"] = time.time()
+            self.status["last_error"] = ""
+            return True
         before = job.get("before")
         if not rows:
             self.store.set_backfilled(code, True)
@@ -271,6 +305,72 @@ class Updater:
         self.status["task"] = ""
         self.status["last_ok"] = time.time()
         return True
+
+    def drop(self, code: str) -> None:
+        """Stop a download for this code so deleted bars are not written back."""
+        self._dropped.add(code)
+        self._cover_skip.discard(code)
+        self._fail_until.pop(code, None)
+        if self._job and self._job.get("code") == code:
+            self._job = None
+            self.status["task"] = ""
+
+    def set_coverage(self, start: str, end: str) -> dict:
+        """Remember the daily range the user wants, and fill any stock that starts later."""
+        start = (start or "").strip()[:10]
+        end = (end or "").strip()[:10]
+        if start and end and start > end:
+            raise ValueError("开始日期不能晚于结束日期")
+        self.config.data["coverage_start"] = start
+        self.config.data["coverage_end"] = end
+        self.config.save()
+        self._cover_skip.clear()
+        if start:
+            for stock in self.store.stocks(monitored_only=True):
+                minute = self.store.bounds(stock["code"], "1m")
+                if minute.get("first") and date_str(int(minute["first"])) > start:
+                    self.store.set_backfilled(stock["code"], False)
+        return {"start": start, "end": end}
+
+    def _next_cover(self, now: float) -> dict | None:
+        start = (self.config.data.get("coverage_start") or "").strip()
+        if not start:
+            return None
+        for stock in self.store.stocks(monitored_only=True):
+            code = stock["code"]
+            if code in self._cover_skip or self._fail_until.get(code, 0) > now:
+                continue
+            day = self.store.bounds(code, "1d")
+            if not day.get("first") or date_str(int(day["first"])) > start:
+                return stock
+        return None
+
+    def _start_cover(self, stock: dict) -> None:
+        code = stock["code"]
+        start = self.config.data.get("coverage_start") or "1990-01-01"
+        first = self.store.bounds(code, "1d").get("first")
+        end = date_str(int(first) - 86400) if first else (self.config.data.get("coverage_end") or None)
+        self._job = {
+            "code": code,
+            "phase": "cover",
+            "mode": "cover",
+            "request": self.client.open_history(code, "1d", start, end),
+            "restarted": False,
+            "started": time.time(),
+            "previous_first": first,
+        }
+        self.status["task"] = f"{code} 补日线到 {start}"
+
+    def _finish_cover(self, code: str, rows: list[dict]) -> None:
+        previous = (self._job or {}).get("previous_first")
+        if rows:
+            self.store.upsert_candles(code, "1d", rows)
+        after = self.store.bounds(code, "1d").get("first")
+        target = (self.config.data.get("coverage_start") or "").strip()
+        reached = bool(after) and date_str(int(after)) <= target
+        stuck = previous is not None and after is not None and int(after) >= int(previous)
+        if not rows or reached or stuck:
+            self._cover_skip.add(code)
 
     def _begin_holdings(self) -> bool:
         try:

@@ -85,6 +85,13 @@ a { color: var(--cyan); text-decoration: none; }
 .crumbs { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .crumbs b { color: var(--text); font-weight: 600; }
 main { padding: 18px 22px 40px; max-width: 1560px; width: 100%; }
+#view.fill-page {
+  display: flex; flex-direction: column; max-width: none;
+  min-height: calc(100vh - 52px); padding-bottom: 16px;
+}
+.fill-page .monitor-card { flex: 1; display: flex; flex-direction: column; min-height: calc(100vh - 190px); }
+.fill-page .monitor-card .table-wrap { flex: 1; overflow: auto; min-height: calc(100vh - 190px); }
+.fill-page .monitor-card thead th { position: sticky; top: 0; background: var(--bg-2); z-index: 1; }
 .note {
   margin: 0; padding: 8px 22px;
   background: var(--amber-dim); color: var(--amber);
@@ -127,6 +134,8 @@ h3 { font-size: 12.5px; margin: 0 0 6px; color: var(--muted); font-weight: 500; 
 .cyan { color: var(--cyan); }
 .grid { display: grid; gap: 14px; }
 .cols-2 { grid-template-columns: 1fr 1fr; }
+.books { align-items: start; }
+.book + .book { border-left: 1px solid var(--line); }
 .cols-3 { grid-template-columns: repeat(3, 1fr); }
 .cols-main { grid-template-columns: minmax(0, 1fr) 380px; align-items: start; }
 .cols-dash { grid-template-columns: minmax(0, 1fr) 420px; align-items: start; }
@@ -258,9 +267,11 @@ tr.dim td { color: var(--muted); }
 .bar.big { height: 10px; }
 .bar.live > i { background-size: 30px 30px; background-image: linear-gradient(45deg, rgba(255,255,255,.18) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.18) 50%, rgba(255,255,255,.18) 75%, transparent 75%), linear-gradient(90deg, #2d7cf6, var(--cyan)); animation: slide 1s linear infinite; }
 @keyframes slide { from { background-position: 0 0, 0 0; } to { background-position: 30px 0, 0 0; } }
-.prog-row { display: grid; grid-template-columns: 86px 1fr 170px; gap: 10px; align-items: center; padding: 6px 0; font-size: 12px; border-bottom: 1px dashed var(--line); }
-.prog-row:last-child { border-bottom: 0; }
-.prog-list { max-height: 260px; overflow-y: auto; }
+.prog-toggle { width: 100%; background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; }
+.prog-toggle.open h2::after { content: "  ▾"; color: var(--muted); font-weight: 400; }
+.prog-toggle:not(.open) h2::after { content: "  ▸"; color: var(--muted); font-weight: 400; }
+.prog-panel { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+.prog-panel .table-wrap { max-height: 360px; }
 
 /* charts */
 .chart-box { position: relative; }
