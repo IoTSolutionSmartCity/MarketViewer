@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from app.config import DEFAULTS
-from app.lab import choose_applied, run_lab
+from app.lab import choose_applied, mirrored, plan_detail, run_lab
 from app.plans import SignalBook, all_specs, spec_id, validate
 from app.prompt import build_prompt, parse_strategy
 from app.service import anchor_perf, make_anchor, normalize_code
@@ -96,3 +96,19 @@ def test_applied_plan_must_make_money_and_beat_holding():
     ]
     assert choose_applied(ranking)["id"] == "c"
     assert choose_applied([{"id": "a", "holds": True, "beats_hold": False}]) is None
+
+
+def test_short_lab_uses_the_mirrored_rule_and_marks_short_trades():
+    frame = pd.DataFrame(_rows(600))
+    flipped = mirrored(frame)
+    assert (flipped["h"] >= flipped["l"]).all()
+    assert abs(flipped["c"].iloc[0] - frame["c"].iloc[0]) < 1e-9
+    long_signal = SignalBook(frame).build({"entry": "ma_cross"})
+    short_signal = SignalBook(flipped).build({"entry": "ma_cross"})
+    assert np.array_equal(short_signal, -long_signal)
+    result = run_lab(frame, "US.TEST", COSTS, short=True)
+    assert result["short"] is True
+    assert len(result["ranking"]) == len(all_specs())
+    detail = plan_detail(frame, {"entry": "ma_cross"}, "US.TEST", COSTS, short=True)
+    assert {mark["side"] for mark in detail["markers"]} <= {"short", "cover"}
+    assert detail["trades"]

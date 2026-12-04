@@ -9,6 +9,7 @@ MV.pages.lab = async (view, params) => {
     start: localStorage.getItem("mv-lab-start") || "",
     end: "",
     cash: Number(localStorage.getItem("mv-lab-cash") || 100000),
+    short: params.get("short") === "1",
     tab: "all",
     shown: 25,
     turnMode: "major",
@@ -27,6 +28,7 @@ MV.pages.lab = async (view, params) => {
         <label class="field">股票<div class="row" style="gap:6px">
           <select id="codeSel" style="min-width:200px">${prog.items.map((i) => `<option value="${MV.esc(i.code)}">${MV.esc(i.code)} ${MV.esc(i.name)}</option>`).join("")}${local.code && !prog.items.some((i) => i.code === local.code) ? `<option value="${MV.esc(local.code)}">${MV.esc(local.code)}</option>` : ""}</select>
           <div class="search" id="labSearch" style="width:200px;margin:0"><input placeholder="搜其他股票…"></div></div></label>
+        <label class="field">方向<div class="seg" id="wayBox"><button data-v="0" class="${local.short ? "" : "on"}">做多</button><button data-v="1" class="${local.short ? "on" : ""}" data-tip="先借股票卖出，以后买回来还。跌了赚钱，涨了亏钱。只在模拟器里测试，程序不会自动做空。">做空</button></div></label>
         <label class="field">周期<div class="seg" id="kSeg">${["1d", "1w", "1h", "30m", "15m"].map((x) => `<button class="${x === local.k ? "on" : ""}" data-k="${x}">${MV.KNAME[x]}</button>`).join("")}</div></label>
         <label class="field">开始<input type="date" id="start" value="${MV.esc(local.start)}"></label>
         <label class="field">结束<input type="date" id="end" value=""></label>
@@ -52,7 +54,7 @@ MV.pages.lab = async (view, params) => {
     MV.$("#labBody").innerHTML = MV.loading(`正在 ${local.code} 上运行 ${lib.plan_count} 个方案…`);
     MV.$("#runInfo").textContent = "";
     try {
-      const res = await MV.api("/api/lab", { body: { code: local.code, k: local.k, start: local.start, end: local.end, cash: local.cash } });
+      const res = await MV.api("/api/lab", { body: { code: local.code, k: local.k, start: local.start, end: local.end, cash: local.cash, short: local.short } });
       if (res.empty) {
         MV.$("#labBody").innerHTML = `<div class="card warn"><h2>K线不够</h2><p class="help">${MV.esc(res.message)}</p><p><a href="${MV.stockLink(local.code)}">打开个股页</a> 查看下载情况。</p></div>`;
         return;
@@ -75,6 +77,11 @@ MV.pages.lab = async (view, params) => {
     const sel = MV.$("#codeSel");
     if (![...sel.options].some((o) => o.value === item.code)) sel.insertAdjacentHTML("beforeend", `<option value="${MV.esc(item.code)}">${MV.esc(item.code)} ${MV.esc(item.name || "")}</option>`);
     sel.value = item.code;
+    run();
+  });
+  MV.$$("#wayBox button").forEach((b) => b.onclick = () => {
+    local.short = b.dataset.v === "1";
+    MV.$$("#wayBox button").forEach((x) => x.classList.toggle("on", x === b));
     run();
   });
   MV.$$("#kSeg button").forEach((b) => b.onclick = () => {
@@ -114,6 +121,9 @@ MV.pages.lab = async (view, params) => {
     const holdsN = r.ranking.filter((x) => x.holds).length;
     const beatN = r.ranking.filter((x) => x.beats_hold).length;
     MV.$("#labBody").innerHTML = `
+      ${r.short ? `<div class="banner"><b>现在测的是做空。</b>做空 = 先借股票卖出，以后买回来还。跌了赚钱，涨了亏钱，而且涨多少亏多少，没有上限。
+        这里每个方案都反过来用，并按每年 ${MV.pct(r.borrow_rate, 1, false)} 的借股费扣钱（设置页可以改）。
+        没有算进去的：追加保证金和被强制买回、借不到股票、分红要补给对方。所以真实结果只会比这里差。做空只在模拟器里测试，程序不会自动做空。</div>` : ""}
       <div class="kpis">
         <div class="kpi"><div class="label">区间</div><div class="value" style="font-size:14px;margin-top:6px">${MV.day(r.first_ts)} → ${MV.day(r.last_ts)}</div><div class="hint">${MV.num(r.n, 0)} 根${MV.esc(MV.KNAME[r.k])}</div></div>
         <div class="kpi"><div class="label" data-tip="分界点之前用来给方案排名，之后的K线方案从没见过，用来检验。">前 70% | 后 30% 分界 ⓘ</div><div class="value" style="font-size:16px;margin-top:4px">${MV.day(r.split_ts)}</div></div>
@@ -207,7 +217,7 @@ MV.pages.lab = async (view, params) => {
     paintRanking();
     MV.$("#planTitle").innerHTML = `<span class="spinner"></span> ${MV.esc(row.label)}`;
     try {
-      local.detail = await MV.api("/api/lab/plan", { body: { code: local.code, k: local.k, spec: row.spec, start: local.start, end: local.end, cash: local.cash } });
+      local.detail = await MV.api("/api/lab/plan", { body: { code: local.code, k: local.k, spec: row.spec, start: local.start, end: local.end, cash: local.cash, short: local.short } });
       paintChart(true);
     } catch (error) { MV.toast(error.message, true); }
   };
@@ -277,7 +287,7 @@ MV.pages.lab = async (view, params) => {
         <div><div class="k">全程收益</div><div class="v ${MV.cls(d.stats.ret)}">${MV.pct(d.stats.ret, 1)}</div></div>
         <div><div class="k">全程最大回撤</div><div class="v">${MV.pct(d.stats.max_dd, 1, false)}</div></div>
         <div><div class="k">成交笔数 / 胜率</div><div class="v">${MV.num(d.stats.n, 0)} / ${MV.pct(d.stats.win_rate, 0, false)}</div></div>
-        <div><div class="k">现在</div><div class="v">${d.open ? `<span class="tag up">持有中 ${MV.pct(d.open.pnl_pct, 1)}</span>` : `<span class="tag">空仓</span>`}</div></div>
+        <div><div class="k">现在</div><div class="v">${d.open ? `<span class="tag up">${local.result.short ? "空头持仓中" : "持有中"} ${MV.pct(d.open.pnl_pct, 1)}</span>` : `<span class="tag">空仓</span>`}</div></div>
       </div>
       <p class="small muted" style="margin:12px 0 0">模拟器用来验证。应用到这只股票请回到个股页，那里只会用后段又赚钱、又跑赢一直持有的那一套。</p>`;
   };
@@ -285,7 +295,7 @@ MV.pages.lab = async (view, params) => {
   const paintTrades = (charts) => {
     const d = local.detail;
     const list = d.trades.slice().reverse();
-    MV.$("#trades").innerHTML = list.length ? `<table><thead><tr><th>买入</th><th>卖出</th><th class="num">收益</th><th>开仓时走势</th></tr></thead><tbody>
+    MV.$("#trades").innerHTML = list.length ? `<table><thead><tr><th>${local.result.short ? "卖空" : "买入"}</th><th>${local.result.short ? "买回" : "卖出"}</th><th class="num">收益</th><th>开仓时走势</th></tr></thead><tbody>
       ${list.map((t) => `<tr class="click" data-ts="${t.entry_ts}"><td>${MV.day(t.entry_ts)} <span class="muted">${MV.num(t.entry, 3)}</span></td>
         <td>${MV.day(t.exit_ts)} <span class="muted">${MV.num(t.exit, 3)}</span></td>
         <td class="num ${MV.cls(t.pnl_pct)}">${MV.pct(t.pnl_pct, 1)}</td><td>${MV.stateTag(t.state)}</td></tr>`).join("")}</tbody></table>`

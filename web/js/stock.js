@@ -184,6 +184,7 @@ MV.pages.stock = async (view, params) => {
         <span class="tag ${actCls}" data-tip="按换挡表，上一根日线走完之后应该处在什么状态。">${actName}</span>
       </div>
       ${now.raw_state !== now.state && !now.pending ? `<p class="small muted" style="margin:8px 0 0">今天这一根单看是「${MV.esc(now.raw_state_name)}」，方向不清楚的时候不换，沿用上一个确认过的走势。所以下面「现在」那一行的条件今天不一定都打勾。</p>` : ""}
+      ${now.state === "down" ? `<p class="small muted" style="margin:8px 0 0">下跌趋势里，这里的做法是卖出后空仓等待，不是做空。程序里的组合只做多，没有做空的证据。想知道做空在这只股票的历史上行不行，<a href="#/lab?code=${encodeURIComponent(code)}&k=1d&short=1">到模拟器里按做空测一遍 →</a></p>` : ""}
       ${now.pending ? `<div class="banner" style="margin:10px 0 0">可能要换：最近 ${now.pending.count} 根的走势已经是「${MV.esc(now.pending.state_name)}」。连续满 ${now.pending.need} 根就换成「${MV.esc(now.pending.label)}」。</div>` : ""}
       <h3 style="margin:16px 0 6px">换挡到底有没有用</h3>
       <div class="tiles">

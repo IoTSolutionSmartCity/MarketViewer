@@ -94,8 +94,13 @@ def _atr(df: pd.DataFrame) -> pd.Series:
 def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
                  states: list[str] | None = None, cash: float = 100_000,
                  start: int = 0, end: int | None = None, lot_size: int = 0,
-                 atr: pd.Series | None = None, keep_curve: bool = True, full: bool = False) -> dict:
+                 atr: pd.Series | None = None, keep_curve: bool = True, full: bool = False,
+                 short: bool = False) -> dict:
     """Execute signal[i] at the open of bar i+1. `start`/`end` bound the signal index.
+
+    With `short`, a 1 sells borrowed shares and a -1 buys them back; a yearly
+    borrow fee is charged for the days held.
+    shortcut: no margin call or forced buy-back is modelled, add one before shorts leave the simulator.
 
     Only bars with a signal are visited in Python; the equity curve is filled in
     with numpy, so hundreds of runs over thousands of bars stay fast.
@@ -122,6 +127,8 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
     trades = []
     events = []
     lot = lot_of(code, lot_size)
+    way = -1 if short else 1
+    borrow_rate = float(costs.get("short_borrow_rate", 0.03)) if short else 0.0
     for signal_i in np.flatnonzero(sig):
         signal_i = int(signal_i)
         if signal_i < start or signal_i >= stop_at or signal_i + 1 >= n:
@@ -146,22 +153,23 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
             if lot > 1:
                 qty = (qty // lot) * lot
             while qty > 0:
-                cost = trade_cost(code, price, qty, "BUY", costs)
+                cost = trade_cost(code, price, qty, "SELL" if short else "BUY", costs)
                 if price * qty + cost <= equity_cash:
-                    equity_cash -= price * qty + cost
-                    shares = qty
+                    equity_cash -= way * price * qty + cost
+                    shares = way * qty
                     entry_price = price
                     entry_cost = cost
                     entry_i = signal_i
                     events.append((i, equity_cash, shares))
                     break
                 qty -= lot
-        elif side == -1 and shares > 0:
-            cost = trade_cost(code, price, shares, "SELL", costs)
-            proceeds = price * shares - cost
-            equity_cash += proceeds
-            base = entry_price * shares
-            pnl = proceeds - base - entry_cost
+        elif side == -1 and shares != 0:
+            qty = abs(shares)
+            base = entry_price * qty
+            days = (int(times[i]) - int(times[entry_i + 1])) / 86400
+            cost = trade_cost(code, price, qty, "BUY" if short else "SELL", costs) + borrow_rate * base * days / 365
+            equity_cash += way * price * qty - cost
+            pnl = way * (price - entry_price) * qty - cost - entry_cost
             trades.append({
                 "entry_index": entry_i,
                 "exit_index": signal_i,
@@ -169,7 +177,7 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
                 "exit_ts": int(times[i]),
                 "entry": entry_price,
                 "exit": price,
-                "qty": shares,
+                "qty": qty,
                 "pnl": pnl,
                 "pnl_pct": (pnl / base) if base else 0.0,
                 "state": states[entry_i] if entry_i is not None else "neutral",
@@ -184,14 +192,14 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
         share_line[bar:stop] = shares_after
     equity = cash_line + share_line * np.nan_to_num(closes, nan=0.0)
     open_trade = None
-    if shares > 0 and entry_i is not None:
+    if shares != 0 and entry_i is not None:
         last = float(closes[-1])
         open_trade = {
             "entry_ts": int(times[entry_i + 1]),
             "entry": entry_price,
-            "qty": shares,
+            "qty": abs(shares),
             "mark": last,
-            "pnl_pct": (last - entry_price) / entry_price if entry_price else 0.0,
+            "pnl_pct": way * (last - entry_price) / entry_price if entry_price else 0.0,
         }
     curve = []
     if keep_curve:

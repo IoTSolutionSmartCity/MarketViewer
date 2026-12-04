@@ -595,7 +595,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
             raise ValueError("不支持的周期")
         result = await asyncio.to_thread(
             lab, store, code, k, costs(), float(body.get("cash") or 100_000),
-            _bound(body.get("start")), _bound(body.get("end"), True),
+            _bound(body.get("start")), _bound(body.get("end"), True), bool(body.get("short")),
         )
         return dump(result)
 
@@ -605,7 +605,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         result = await asyncio.to_thread(
             lab_plan, store, str(body.get("code") or ""), str(body.get("k") or "1d"),
             body.get("spec") or {}, costs(), float(body.get("cash") or 100_000),
-            _bound(body.get("start")), _bound(body.get("end"), True),
+            _bound(body.get("start")), _bound(body.get("end"), True), bool(body.get("short")),
         )
         return dump(result)
 

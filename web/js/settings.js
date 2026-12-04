@@ -32,7 +32,7 @@ MV.pages.settings = async (view, params) => {
             ${field("hk_platform", "港股平台费（每笔）")}${field("hk_stamp_rate", "港股印花税率（买卖都收）")}
             ${field("hk_slippage_bps", "港股滑点 bp")}${field("us_per_share", "美股每股佣金")}
             ${field("us_min", "美股最低佣金")}${field("us_platform_per_share", "美股每股平台费")}
-            ${field("us_slippage_bps", "美股滑点 bp")}
+            ${field("us_slippage_bps", "美股滑点 bp")}${field("short_borrow_rate", "做空借股年费率（只用于模拟器，0.03 = 3%）")}
           </div>
         </section>
         <div><button class="primary" type="submit">保存设置</button></div>

@@ -85,13 +85,21 @@ MV.charts = {
   tradeMarks(list, label = "") {
     const up = MV.css("--up");
     const down = MV.css("--down");
-    return list.map((mark) => ({
-      time: mark.time,
-      position: mark.side === "buy" ? "belowBar" : "aboveBar",
-      color: mark.side === "buy" ? up : down,
-      shape: mark.side === "buy" ? "arrowUp" : "arrowDown",
-      text: mark.side === "buy" ? `买${label}` : `卖${mark.pnl !== undefined && mark.pnl !== null ? " " + MV.pct(mark.pnl, 1) : label}`,
-    }));
+    const result = (mark) => (mark.pnl !== undefined && mark.pnl !== null ? " " + MV.pct(mark.pnl, 1) : label);
+    const text = {
+      buy: () => `买${label}`, sell: (mark) => `卖${result(mark)}`,
+      short: () => `卖空${label}`, cover: (mark) => `买回${result(mark)}`,
+    };
+    return list.map((mark) => {
+      const below = mark.side === "buy" || mark.side === "cover";
+      return {
+        time: mark.time,
+        position: below ? "belowBar" : "aboveBar",
+        color: below ? up : down,
+        shape: below ? "arrowUp" : "arrowDown",
+        text: text[mark.side](mark),
+      };
+    });
   },
 
   turnMarks(turns) {

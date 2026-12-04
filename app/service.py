@@ -363,7 +363,8 @@ def _lab_frame(store, code: str, k: str, start: int | None, end: int | None):
     return _frame(rows), clipped
 
 
-def lab(store, code: str, k: str, costs: dict, cash: float, start: int | None, end: int | None) -> dict:
+def lab(store, code: str, k: str, costs: dict, cash: float, start: int | None, end: int | None,
+        short: bool = False) -> dict:
     meta = store.stock(code) or {"lot_size": 0, "name": code}
     frame, clipped = _lab_frame(store, code, k, start, end)
     if len(frame) < 120:
@@ -374,15 +375,16 @@ def lab(store, code: str, k: str, costs: dict, cash: float, start: int | None, e
         }
     lot = int(meta.get("lot_size") or 0)
     key = (code, k, start, end, int(frame["ts"].iloc[-1]), len(frame), float(frame["c"].iloc[0]),
-           _costs_key(costs), int(cash))
+           _costs_key(costs), int(cash), short)
     if key in _LAB:
         result = _LAB[key]
     else:
         started = time.time()
-        result = run_lab(frame, code, costs, lot, cash)
+        result = run_lab(frame, code, costs, lot, cash, short)
         result["seconds"] = round(time.time() - started, 2)
         _LAB[key] = result
-        _LAB[(code, k, "latest")] = result
+        if not short:
+            _LAB[(code, k, "latest")] = result
         if len(_LAB) > 30:
             _LAB.pop(next(iter(_LAB)))
     limit = CHART_LIMIT.get(k, 1500)
@@ -391,7 +393,7 @@ def lab(store, code: str, k: str, costs: dict, cash: float, start: int | None, e
     states = result["states"][view_start:]
     first_ts = int(view["ts"].iloc[0])
     turns = mark_turns([turn for turn in result["turns"] if turn["ts"] >= first_ts], result["states"])
-    detail = plan_detail(frame, result["best"]["spec"], code, costs, lot, cash, result["states"]) if result.get("best") else None
+    detail = plan_detail(frame, result["best"]["spec"], code, costs, lot, cash, result["states"], short) if result.get("best") else None
     out = {key2: value for key2, value in result.items() if key2 not in ("states", "turns")}
     out.update({
         "empty": False,
@@ -404,6 +406,7 @@ def lab(store, code: str, k: str, costs: dict, cash: float, start: int | None, e
         "detail": _trim_detail(detail, first_ts) if detail else None,
         "filters": FILTERS,
         "kinds": KIND_NAME,
+        "borrow_rate": float(costs.get("short_borrow_rate", 0.03)),
     })
     return out
 
@@ -417,12 +420,12 @@ def _trim_detail(detail: dict, first_ts: int) -> dict:
 
 
 def lab_plan(store, code: str, k: str, spec: dict, costs: dict, cash: float,
-             start: int | None, end: int | None) -> dict:
+             start: int | None, end: int | None, short: bool = False) -> dict:
     meta = store.stock(code) or {"lot_size": 0}
     frame, _clipped = _lab_frame(store, code, k, start, end)
     if len(frame) < 60:
         raise ValueError("K线太少")
-    detail = plan_detail(frame, validate(spec), code, costs, int(meta.get("lot_size") or 0), cash)
+    detail = plan_detail(frame, validate(spec), code, costs, int(meta.get("lot_size") or 0), cash, short=short)
     limit = CHART_LIMIT.get(k, 1500)
     first_ts = int(frame["ts"].iloc[max(0, len(frame) - limit)])
     return _trim_detail(detail, first_ts)

@@ -33,6 +33,7 @@ DEFAULTS = {
         "us_slippage_bps": 5,
         "other_rate": 0.001,
         "other_slippage_bps": 10,
+        "short_borrow_rate": 0.03,
     },
 }
 

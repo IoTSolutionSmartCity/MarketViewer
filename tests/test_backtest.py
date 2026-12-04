@@ -78,3 +78,20 @@ def test_hk_and_us_costs_differ():
     assert hk > us
     buy = trade_cost("HK.00700", 100, 100, "BUY", COSTS)
     assert buy == hk and buy >= 100 * 100 * COSTS["hk_stamp_rate"]
+
+
+def test_short_gains_when_price_falls_and_pays_to_borrow():
+    frame = _frame([10, 11, 12, 13, 9])
+    signal = pd.Series([1, 0, 0, -1, 0])
+    free = run_backtest(frame, signal, "US.TEST", {**COSTS, "short_borrow_rate": 0.0}, cash=10_000, short=True)
+    paid = run_backtest(frame, signal, "US.TEST", {**COSTS, "short_borrow_rate": 0.5}, cash=10_000, short=True)
+    trade = free["trades"][0]
+    assert trade["entry"] == 11 and trade["exit"] == 9
+    assert 0 < trade["pnl"] < (11 - 9) * trade["qty"]
+    assert paid["trades"][0]["pnl"] < trade["pnl"]
+    assert abs(free["stats"]["end_equity"] - (10_000 + trade["pnl"])) < 1e-6
+    rising = run_backtest(_frame([10, 11, 12, 13, 14]), signal, "US.TEST", COSTS, cash=10_000, short=True)
+    assert rising["trades"][0]["pnl"] < 0
+    held = run_backtest(_frame([10, 11, 12, 13, 14]), pd.Series([1, 0, 0, 0, 0]), "US.TEST", COSTS, cash=10_000, short=True)
+    assert held["open"]["pnl_pct"] < 0
+    assert held["stats"]["end_equity"] < 10_000

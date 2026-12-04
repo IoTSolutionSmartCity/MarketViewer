@@ -58,13 +58,25 @@ def _score(stats: dict) -> float:
     return ret - 0.5 * drop
 
 
-def run_lab(frame: pd.DataFrame, code: str, costs: dict, lot: int = 0, cash: float = 100_000) -> dict:
+def mirrored(frame: pd.DataFrame) -> pd.DataFrame:
+    """Prices turned upside down, so a rule that buys strength here sells weakness on the real chart."""
+    scale = float(frame["c"].iloc[0]) ** 2
+    out = frame.copy()
+    out["o"] = scale / frame["o"].astype(float)
+    out["h"] = scale / frame["l"].astype(float)
+    out["l"] = scale / frame["h"].astype(float)
+    out["c"] = scale / frame["c"].astype(float)
+    return out
+
+
+def run_lab(frame: pd.DataFrame, code: str, costs: dict, lot: int = 0, cash: float = 100_000,
+            short: bool = False) -> dict:
     frame = frame.reset_index(drop=True)
     n = len(frame)
     split = int(n * 0.7)
     noted = annotate(frame)
     states = noted["states"]
-    book = SignalBook(frame, states)
+    book = SignalBook(mirrored(frame)) if short else SignalBook(frame, states)
     atr_full = atr_fn(frame["h"].astype(float), frame["l"].astype(float), frame["c"].astype(float), 14)
     train_frame = frame.iloc[:split].reset_index(drop=True)
     train_states = states[:split]
@@ -75,11 +87,11 @@ def run_lab(frame: pd.DataFrame, code: str, costs: dict, lot: int = 0, cash: flo
         signal = book.build(spec)
         train = run_backtest(
             train_frame, signal[:split], code, costs, train_states, cash,
-            lot_size=lot, atr=train_atr, keep_curve=False, full=True,
+            lot_size=lot, atr=train_atr, keep_curve=False, full=True, short=short,
         )
         test = run_backtest(
             frame, signal, code, costs, states, cash, start=split,
-            lot_size=lot, atr=atr_full, keep_curve=False, full=True,
+            lot_size=lot, atr=atr_full, keep_curve=False, full=True, short=short,
         )
         rows.append({
             "id": spec_id(spec),
@@ -124,12 +136,15 @@ def run_lab(frame: pd.DataFrame, code: str, costs: dict, lot: int = 0, cash: flo
         key: share.get(key, 0) / n for key in ("up", "down", "range", "squeeze", "neutral")
     }
     patterns = _patterns(rows, singles, state_share, hold_test)
+    if short:
+        patterns.insert(0, "这是做空的结果。每个方案都反过来用：原来「转强时买入、转弱时卖出」，这里是「转弱时卖空、转强时买回」。")
     best = next((row for row in ranked if row["holds"]), ranked[0] if ranked else None)
 
     for row in rows:
         row.pop("_test_trades", None)
     return {
         "disclaimer": DISCLAIMER,
+        "short": short,
         "n": n,
         "split_index": split,
         "split_ts": int(frame["ts"].iloc[split]) if split < n else None,
@@ -226,27 +241,28 @@ def _patterns(rows, singles, state_share, hold_test) -> list[str]:
 
 
 def plan_detail(frame: pd.DataFrame, spec: dict, code: str, costs: dict, lot: int = 0,
-                cash: float = 100_000, states: list[str] | None = None) -> dict:
+                cash: float = 100_000, states: list[str] | None = None, short: bool = False) -> dict:
     frame = frame.reset_index(drop=True)
     n = len(frame)
     split = int(n * 0.7)
     if states is None:
         states = annotate(frame)["states"]
-    book = SignalBook(frame, states)
+    book = SignalBook(mirrored(frame)) if short else SignalBook(frame, states)
     signal = book.build(spec)
     atr_full = atr_fn(frame["h"].astype(float), frame["l"].astype(float), frame["c"].astype(float), 14)
-    full = run_backtest(frame, signal, code, costs, states, cash, lot_size=lot, atr=atr_full, full=True)
+    full = run_backtest(frame, signal, code, costs, states, cash, lot_size=lot, atr=atr_full, full=True, short=short)
     first = float(frame["o"].iloc[1]) if n > 1 else float(frame["c"].iloc[0])
     hold_curve = [
         {"time": int(frame["ts"].iloc[i]), "value": cash * float(frame["c"].iloc[i]) / first}
         for i in range(n)
     ] if first > 0 else []
     markers = []
+    enter, leave = ("short", "cover") if short else ("buy", "sell")
     for trade in full["trades"]:
-        markers.append({"time": trade["entry_ts"], "side": "buy", "pnl": trade["pnl_pct"]})
-        markers.append({"time": trade["exit_ts"], "side": "sell", "pnl": trade["pnl_pct"]})
+        markers.append({"time": trade["entry_ts"], "side": enter, "pnl": trade["pnl_pct"]})
+        markers.append({"time": trade["exit_ts"], "side": leave, "pnl": trade["pnl_pct"]})
     if full.get("open"):
-        markers.append({"time": full["open"]["entry_ts"], "side": "buy", "pnl": None})
+        markers.append({"time": full["open"]["entry_ts"], "side": enter, "pnl": None})
     return {
         "id": spec_id(spec),
         "spec": spec,
