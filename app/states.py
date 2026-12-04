@@ -23,6 +23,33 @@ STATE_NAME = {
 }
 
 
+def confirm_states(states: list[str], need: int = 3) -> list[str]:
+    """A new state replaces the old one only after `need` closes in a row, so one odd bar does not flip it."""
+    out = []
+    current = states[0] if states else "neutral"
+    run_state, run = current, 0
+    for state in states:
+        if state == run_state:
+            run += 1
+        else:
+            run_state, run = state, 1
+        if run_state != current and run >= need:
+            current = run_state
+        out.append(current)
+    return out
+
+
+def settled_states(states: list[str], need: int = 3) -> list[str]:
+    """The state used for choosing a plan: 不明 keeps the last clear state, and a change must last `need` closes."""
+    filled = []
+    last = "neutral"
+    for state in states:
+        if state != "neutral":
+            last = state
+        filled.append(last)
+    return confirm_states(filled, need)
+
+
 def _finite(value) -> bool:
     try:
         return bool(np.isfinite(value))

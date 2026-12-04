@@ -436,9 +436,20 @@ def applied_plan(store, code: str, costs: dict, cash: float = 100_000) -> dict:
     """The one combination a stock may trade: verified on daily bars, not hand-picked."""
     from .lab import choose_applied
 
+    from .switchmap import cached_switch_map
+
     packed = lab(store, code, "1d", costs, cash, None, None)
     if packed.get("empty"):
         return {"ok": False, "code": code, "k": "1d", "message": packed.get("message") or "日线不够，还不能验证。"}
+    switching = cached_switch_map(store, code, costs)
+    proof = None if switching.get("empty") else switching["check"]
+    if proof and proof["verified"] and proof["beats_single"]:
+        # Switching is used only when, on bars it had not seen, it beat both holding and the best single plan.
+        return {
+            "ok": True, "code": code, "k": "1d", "kind": "map", "kind_name": "按走势换挡",
+            "id": switching["map_id"], "spec": switching["spec"], "label": spec_label(switching["spec"]),
+            "check": proof, "now": switching["now"], "message": "",
+        }
     ranking = packed.get("ranking") or []
     chosen = choose_applied(ranking)
     passed = sum(1 for row in ranking if row.get("holds") and row.get("beats_hold"))
@@ -449,6 +460,9 @@ def applied_plan(store, code: str, costs: dict, cash: float = 100_000) -> dict:
         "checked": len(ranking),
         "passed": passed,
         "hold_test": (packed.get("hold") or {}).get("test"),
+        "map_note": "" if not proof else (
+            "换挡表在检验期没有做到「比一直持有赚得多，而且中途跌得不更深」，所以不用它。" if not proof["verified"]
+            else "换挡表在检验期没有比只用一套更好，所以用固定的一套。"),
     }
     if not chosen:
         out["message"] = "日线模拟跑完了。没有一套在后 30% 又赚钱、又跑赢一直持有，所以不会用到这只股票上。"

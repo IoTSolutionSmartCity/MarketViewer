@@ -76,7 +76,8 @@ MV.pages.stock = async (view, params) => {
       <a class="btn" href="#/lab?code=${encodeURIComponent(code)}&k=${k}" data-tip="把所有策略和搭配在这只股票上跑一遍，找它的规律。">⚗ 在模拟器里找规律</a>
       <button class="primary" id="planBtn" data-tip="把走势、成交量、历史测试和你的持仓放在一起，给出方向、买卖规则、买多少和止损。没设置 AI 也能用。">✦ 生成投资方案</button>
     </div>
-    <div class="row" style="margin-bottom:12px">${kbar}</div>
+    <div class="row" style="margin-bottom:12px">${kbar}<span class="grow"></span>
+      <div class="jump" id="jump"><span class="muted small">跳到</span>${[["nowCard", "现在怎么样"], ["switchCard", "规律和换挡"], ["applied", "用哪一套"], ["planCard", "投资方案"], ["ticket", "下单"]].map(([id, name]) => `<button class="sm ghost" data-to="${id}">${name}</button>`).join("")}</div></div>
     <div class="grid cols-main">
       <div class="stack">
         <section class="card flush">
@@ -113,8 +114,8 @@ MV.pages.stock = async (view, params) => {
           </div>
         </section>
         <section class="card" id="switchCard">
-          <div class="card-head"><h2>什么时候换策略</h2><span class="sub">走势一变就换上一套组合。用哪一套，只看前 70% 的日线；后 30% 用来检查这次更换还赚不赚钱</span></div>
-          <div id="switchBody">${MV.loading("正在按走势计算每套组合…")}</div>
+          <div class="card-head"><h2>规律和换挡</h2><span class="sub">先认出现在是哪种走势，每种走势配一套进出组合。走势确认变了才换下一套。按日线算</span></div>
+          <div id="switchBody">${MV.loading("正在一段一段地检验每种走势该用哪套组合…")}</div>
         </section>
         <section class="card" id="planCard"></section>
         <section class="card" id="aiCard">
@@ -151,27 +152,69 @@ MV.pages.stock = async (view, params) => {
       </div>
     </div>`;
 
+  const ACTION = { buy: ["买入", "up"], sell: ["卖出", "down"], hold: ["继续持有", "ok"], flat: ["空仓等待", ""] };
   const paintSwitch = (map) => {
     const box = MV.$("#switchBody");
     if (!box) return;
     if (map.empty) { box.innerHTML = `<p class="muted">${MV.esc(map.message || "日线不够")}</p>`; return; }
-    const verdict = (rule) => (rule.train_bars < 20 ? `<span class="tag">前段日子太少</span>` : rule.confirmed ? `<span class="tag ok">后段仍更好</span>` : `<span class="tag amber">后段没保住</span>`);
+    const now = map.now;
+    const c = map.check;
+    const [actName, actCls] = ACTION[now.action] || ACTION.flat;
+    const tile = (name, ret, fall, note) => `<div class="tile"><div class="k">${name}</div><div class="v ${MV.cls(ret)}">${MV.pct(ret, 1)}</div><div class="k">${fall === null ? note : `中途最深跌 ${MV.pct(fall, 1, false)}`}</div></div>`;
+    const why = c.verified
+      ? (c.beats_single ? "换挡表比一直持有赚得多、中途跌得不更深，也比只用一套好。右边会用它。" : "换挡表通过了检验，但没有比只用一套更好，所以右边用固定的一套。")
+      : c.map_ret <= c.hold_ret ? "换挡表没有比一直持有赚得多，所以不拿它下单。下面的表只当参考。"
+      : c.map_ret <= 0 ? "换挡表在检验期是亏的，所以不拿它下单。"
+      : "换挡表赚得比一直持有多，但中途跌得更深，所以不拿它下单。";
+    const rows = map.watch.filter((w) => w.state !== "neutral").map((w) => {
+      const rule = map.rules.find((r) => r.state === w.state) || {};
+      const steady = rule.folds ? rule.same / rule.folds : 0;
+      return `<tr class="${w.current ? "sel" : ""}">
+        <td>${MV.stateTag(w.state)}${w.current ? ` <span class="tag sim">现在</span>` : ""}<div class="muted small">历史上占 ${MV.pct(rule.share, 0, false)}</div></td>
+        <td class="wrap"><ul class="checks tight">${w.checks.map((item) => `<li class="${item.ok ? "ok" : ""}">${item.ok ? "✓" : "✗"} ${MV.esc(item.text)}</li>`).join("")}</ul></td>
+        <td class="wrap">${MV.esc(w.label)}</td>
+        <td class="num">${rule.test_bars ? `<span class="${MV.cls(rule.test_ret)}">${MV.pct(rule.test_ret, 1)}</span><div class="muted small">持有 ${MV.pct(rule.hold_test, 1)}</div>` : `<span class="muted">没遇到</span>`}</td>
+        <td><span class="tag ${steady >= 0.67 ? "ok" : steady >= 0.34 ? "amber" : ""}" data-tip="检验时重新挑了 ${rule.folds} 次。其中 ${rule.same} 次挑出来的和现在这套一样。次数越多，说明这是这只股票比较稳定的规律；次数少，说明只是最近碰巧。">${rule.same}/${rule.folds} 次相同</span></td></tr>`;
+    }).join("");
+    const total = map.log.reduce((sum, row) => sum + row.bars, 0) || 1;
     box.innerHTML = `
-      <p>现在是<b>${MV.esc(map.now_state_name)}</b>，换挡表用「${MV.esc(map.now_label)}」。</p>
-      <p class="small muted">整张换挡表：前段 ${MV.pct(map.train_ret, 1)}，后段 <b class="${MV.cls(map.test_ret)}">${MV.pct(map.test_ret, 1)}</b>。同一段后段里一直持有是 ${MV.pct(map.hold_test, 1)}，${map.test_ret > map.hold_test ? "换挡表跑赢了一直持有" : "换挡表没有跑赢一直持有"}。前段挑出的单一最好组合（${MV.esc(map.single_label)}）后段是 ${MV.pct(map.single_test, 1)}。分界 ${MV.esc(map.split)}。</p>
-      <div class="table-wrap"><table><thead><tr><th>信号</th><th>换成</th><th class="num">前段</th><th class="num">后段</th><th class="num">后段一直持有</th><th>检验</th></tr></thead><tbody>
-        ${map.rules.map((rule) => `<tr><td>${MV.esc(rule.signal)}</td><td>${MV.esc(rule.label)}</td><td class="num ${MV.cls(rule.train_ret)}">${MV.pct(rule.train_ret, 1)}</td><td class="num ${MV.cls(rule.test_ret)}">${MV.pct(rule.test_ret, 1)}</td><td class="num ${MV.cls(rule.hold_test)}">${MV.pct(rule.hold_test, 1)}</td><td>${verdict(rule)}</td></tr>`).join("")}
+      <div class="now-switch">
+        <div>现在是 ${MV.stateTag(now.state)}，已经 <b>${now.bars}</b> 根（从 ${MV.esc(now.since)}）</div>
+        <div class="grow">这种走势用：<b>${MV.esc(now.label)}</b></div>
+        <span class="tag ${actCls}" data-tip="按换挡表，上一根日线走完之后应该处在什么状态。">${actName}</span>
+      </div>
+      ${now.raw_state !== now.state && !now.pending ? `<p class="small muted" style="margin:8px 0 0">今天这一根单看是「${MV.esc(now.raw_state_name)}」，方向不清楚的时候不换，沿用上一个确认过的走势。所以下面「现在」那一行的条件今天不一定都打勾。</p>` : ""}
+      ${now.pending ? `<div class="banner" style="margin:10px 0 0">可能要换：最近 ${now.pending.count} 根的走势已经是「${MV.esc(now.pending.state_name)}」。连续满 ${now.pending.need} 根就换成「${MV.esc(now.pending.label)}」。</div>` : ""}
+      <h3 style="margin:16px 0 6px">换挡到底有没有用</h3>
+      <div class="tiles">
+        ${tile("按换挡表做", c.map_ret, c.dd_max)}
+        ${tile("只用一套不换", c.single_ret, null, "每次都用之前最好的那一套")}
+        ${tile("一直持有", c.hold_ret, c.hold_dd)}
+      </div>
+      <p class="small ${c.verified && c.beats_single ? "cyan" : "amber"}" style="margin:8px 0 0">${c.verified && c.beats_single ? "✓ " : "✗ "}${why}</p>
+      <p class="small muted" style="margin:4px 0 0">检验方法：从 ${MV.esc(c.from)} 起的 ${MV.num(c.bars, 0)} 根日线分成 ${c.folds} 段。每一段开始前，只用更早的K线重新挑一次，再拿去做这一段。所以上面的数字都是「没见过的K线」上的结果。期间换挡 ${c.switches} 次。</p>
+      <h3 style="margin:16px 0 6px">换挡信号：什么情况下换成哪一套</h3>
+      <div class="table-wrap"><table><thead><tr><th>走势</th><th>要满足的条件（今天的数字）</th><th>换成</th><th class="num" data-tip="检验期里，处在这种走势的那些日子，按换挡表做的结果，和同样那些日子一直持有的结果。">检验期 ⓘ</th><th>稳不稳 ⓘ</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="small muted" style="margin:8px 0 0">条件要连续满足 ${map.confirm} 根收盘才算换了走势（${map.confirm} 这个数也是从更早的K线里挑的），一两根的抖动不换。走势「不明」时不换，沿用上一个。用哪一套是按「赚得多、跌得浅、前后两半都赚」来挑的；没有一套做得到，就空仓。</p>
+      <h3 style="margin:16px 0 6px">最近的换挡记录</h3>
+      <div class="ribbon">${map.log.map((row, i) => `<i class="r-${row.state}" style="flex:${Math.max(row.bars / total, 0.02)}" data-i="${i}" data-tip="${MV.esc(row.start)} 起 ${row.bars} 根 · ${MV.esc(row.state_name)} · ${MV.esc(row.label)} · 这一段 ${MV.pct(row.ret, 1)}，一直持有 ${MV.pct(row.hold, 1)}"></i>`).join("")}</div>
+      <div class="table-wrap" style="max-height:330px"><table><thead><tr><th>开始</th><th>走势</th><th>用的组合</th><th class="num">这一段</th><th class="num">一直持有</th><th>为什么换</th></tr></thead><tbody>
+        ${map.log.slice().reverse().map((row) => `<tr class="click" data-ts="${row.start_ts}"><td class="mono">${MV.esc(row.start)}<div class="muted small">${row.bars} 根</div></td><td>${MV.stateTag(row.state)}</td><td class="wrap">${MV.esc(row.label)}</td><td class="num ${MV.cls(row.ret)}">${MV.pct(row.ret, 1)}</td><td class="num ${MV.cls(row.hold)}">${MV.pct(row.hold, 1)}</td><td class="muted">${MV.esc(row.why)}</td></tr>`).join("")}
       </tbody></table></div>
-      <h3 style="margin:14px 0 6px">每一段里，事后看哪套最赚</h3>
-      <p class="small muted">「换挡表会用」是只看前 70% 定下来的。「事后最好」要等这段走完才知道，用来对照，不能当成当时就能选中。点一行跳到那段的开头。</p>
-      <div class="table-wrap"><table><thead><tr><th>时间</th><th>走势</th><th>事后最好</th><th>换挡表会用</th></tr></thead><tbody>
-        ${map.segments.map((seg) => `<tr class="click" data-ts="${seg.start_ts}"><td class="mono">${MV.esc(seg.start)} → ${MV.esc(seg.end)}</td><td>${MV.stateTag(seg.state)} <span class="muted">${seg.bars} 根</span></td><td>${MV.esc(seg.best_label)} <b class="${MV.cls(seg.best_ret)}">${MV.pct(seg.best_ret, 1)}</b></td><td>${MV.esc(seg.mapped_label)} <span class="${MV.cls(seg.mapped_ret)}">${MV.pct(seg.mapped_ret, 1)}</span>${seg.in_test ? ` <span class="tag">后段</span>` : ""}</td></tr>`).join("")}
-      </tbody></table></div>`;
-    MV.$$("#switchBody tr.click").forEach((tr) => tr.onclick = () => {
+      <div class="row" style="margin-top:10px"><button class="sm" id="mapMarks" data-tip="把图上的买卖箭头换成按换挡表做的买卖点。">在图上看换挡表的买卖点</button>
+        <span class="small muted">共 ${map.log_count} 段，这里列最近 ${map.log.length} 段。点一行跳到那一段的开头。</span></div>`;
+    const jump = (ts) => {
       const charts = [main.chart].concat(sub ? [sub.chart] : []);
-      MV.charts.focus(charts, data.candles, Number(tr.dataset.ts), 20, 50);
+      MV.charts.focus(charts, data.candles, Number(ts), 20, 50);
       MV.$("#chart").scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+    };
+    MV.$$("#switchBody tr.click").forEach((tr) => tr.onclick = () => jump(tr.dataset.ts));
+    MV.$$("#switchBody .ribbon i").forEach((el) => el.onclick = () => jump(map.log[Number(el.dataset.i)].start_ts));
+    MV.$("#mapMarks").onclick = async () => {
+      if (k !== "1d") { MV.toast("换挡表按日线算，先把上面的周期切到日线。", true); return; }
+      await showSpecMarks(map.spec, "换挡表");
+      MV.$("#chart").scrollIntoView({ behavior: "smooth", block: "center" });
+    };
   };
   MV.api(`/api/switchmap?code=${encodeURIComponent(code)}`).then(paintSwitch).catch((error) => {
     const box = MV.$("#switchBody");
@@ -179,6 +222,7 @@ MV.pages.stock = async (view, params) => {
   });
 
   wireK(view, code);
+  MV.$$("#jump button").forEach((b) => b.onclick = () => MV.$(`#${b.dataset.to}`).scrollIntoView({ behavior: "smooth", block: "center" }));
   if (MV.$("#monitorNow")) MV.$("#monitorNow").onclick = async () => {
     await MV.api("/api/monitor", { body: { items: [{ code, name: data.name, monitored: true }] } });
     MV.toast("已加入监控");
@@ -358,13 +402,33 @@ MV.pages.stock = async (view, params) => {
   let applied = null;
   const paintApplied = (rules, note) => {
     const mine = (rules || []).filter((rule) => rule.code === code);
-    const running = mine.map((rule) => `<div class="spread"><span>${MV.envTag(rule.trd_env)} ${MV.esc(rule.label || rule.strategy)} · ${MV.esc(MV.KNAME[rule.k] || rule.k)} ${rule.enabled ? `<span class="tag ok">盯着</span>` : `<span class="tag">已停</span>`}</span>${rule.enabled ? `<button class="sm" data-stop='${MV.esc(JSON.stringify({ code: rule.code, spec: rule.spec || rule.strategy, k: rule.k, trd_env: rule.trd_env }))}'>停止</button>` : ""}</div>`).join("");
-    const pairNote = `<p class="small muted" style="margin:8px 0 0">一套组合同一时间是一个进场配一个出场。模拟器已经把这些两两搭配都比过，不是只有一对。走势从上涨换成震荡时，左边「什么时候换策略」会换成另一套，那是另一对。图上的转折点只标可能转向的日子，不参与搭配。</p>`;
+    const running = mine.map((rule) => `<div class="spread"><span>${MV.envTag(rule.trd_env)} ${MV.esc(rule.label || rule.strategy)} · ${MV.esc(MV.KNAME[rule.k] || rule.k)} ${rule.enabled ? `<span class="tag ok">盯着</span>` : `<span class="tag">已停</span>`}${rule.enabled && applied && applied.ok && rule.strategy !== applied.id ? ` <span class="tag amber" data-tip="这是以前开始的那一套。加了新的K线之后，现在验证通过的已经是另一套。点「按这套自动跑」就会换过去。">不是现在验证通过的那套</span>` : ""}</span>${rule.enabled ? `<button class="sm" data-stop='${MV.esc(JSON.stringify({ code: rule.code, spec: rule.spec || rule.strategy, k: rule.k, trd_env: rule.trd_env }))}'>停止</button>` : ""}</div>`).join("");
+    const pairNote = `<p class="small muted" style="margin:8px 0 0">一套组合 = 一个进场规则配一个出场规则。全部两两搭配都比过。${applied && applied.map_note ? MV.esc(applied.map_note) : ""}</p>`;
+    const startRow = `<div class="row" style="margin-top:10px">
+          <div class="seg" id="autoEnv"><button type="button" data-v="SIMULATE" class="on">模拟</button><button type="button" data-v="REAL">真实</button></div>
+          <button class="primary" id="autoStart">按这套自动跑</button>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">自动下单看日线，每 20 秒检查上一根已经走完的K线。模拟账户马上开始；真实账户还要先解锁，并在交易页打开自动交易和亏损上限。同一只股票上以前的规则会停掉。</p>`;
     let body;
     if (!applied) {
       body = `<p class="muted small">还没有结果。</p>`;
     } else if (!applied.ok) {
       body = `<p>${MV.esc(applied.message || "没有验证通过的组合。")}</p>${pairNote}<p class="small muted">没有通过的组合，这里不会自动下单。</p>`;
+    } else if (applied.kind === "map") {
+      const c = applied.check;
+      const [actName, actCls] = ACTION[applied.now.action] || ACTION.flat;
+      body = `
+        <p class="small muted">换挡表在没见过的K线上，比一直持有赚得多、跌得不更深，也比只用一套好，所以这只股票按走势换着用。</p>
+        <div style="font-size:16px;font-weight:600;margin-top:8px">${MV.esc(applied.label)}</div>
+        <div class="plan-grid" style="margin-top:10px">
+          <div><div class="k">检验期 按换挡表</div><div class="v ${MV.cls(c.map_ret)}">${MV.pct(c.map_ret, 1)}</div></div>
+          <div><div class="k">同期 一直持有</div><div class="v ${MV.cls(c.hold_ret)}">${MV.pct(c.hold_ret, 1)}</div></div>
+          <div><div class="k">同期 只用一套</div><div class="v ${MV.cls(c.single_ret)}">${MV.pct(c.single_ret, 1)}</div></div>
+          <div><div class="k">最深跌 换挡 / 持有</div><div class="v">${MV.pct(c.dd_max, 1, false)} / ${MV.pct(c.hold_dd, 1, false)}</div></div>
+        </div>
+        <p style="margin:10px 0 0">现在 ${MV.stateTag(applied.now.state)} 用「${MV.esc(applied.now.label)}」 <span class="tag ${actCls}">${actName}</span></p>
+        <p class="small muted" style="margin:6px 0 0">每种走势用哪一套、什么情况下换，看左边「规律和换挡」。</p>
+        ${startRow}`;
     } else {
       const t = applied.test || {};
       const train = applied.train || {};
@@ -379,11 +443,7 @@ MV.pages.stock = async (view, params) => {
           <div><div class="k">后段一直持有</div><div class="v ${MV.cls(applied.hold_test)}">${MV.pct(applied.hold_test, 1)}</div></div>
         </div>
         ${pairNote}
-        <div class="row" style="margin-top:10px">
-          <div class="seg" id="autoEnv"><button type="button" data-v="SIMULATE" class="on">模拟</button><button type="button" data-v="REAL">真实</button></div>
-          <button class="primary" id="autoStart">按这套自动跑</button>
-        </div>
-        <p class="small muted" style="margin:8px 0 0">自动下单看日线，每 20 秒检查上一根已经走完的K线。模拟账户马上开始；真实账户还要先解锁，并在交易页打开自动交易和亏损上限。同一只股票上以前手选的规则会停掉。</p>`;
+        ${startRow}`;
     }
     MV.$("#appliedBody").innerHTML = body + (note ? `<p class="small amber" style="margin:8px 0 0">${MV.esc(note)}</p>` : "") + (running ? `<div class="stack" style="gap:6px;margin-top:10px">${running}</div>` : "");
     let env = "SIMULATE";
@@ -424,21 +484,24 @@ MV.pages.stock = async (view, params) => {
   MV.$$("#nowCard .now-row").forEach((el) => el.onclick = () => MV.guide.open(el.dataset.fam, data));
 
   /* verified combination */
-  const showAppliedMarks = async (plan) => {
-    if (!plan || !plan.ok || k !== "1d") return;
-    if ((localStorage.getItem("mv-marks") || "current") !== "current" && markMode !== "current") return;
+  const showSpecMarks = async (spec, label) => {
     try {
-      const detail = await MV.api("/api/lab/plan", { body: { code, k: "1d", spec: plan.spec } });
+      const detail = await MV.api("/api/lab/plan", { body: { code, k: "1d", spec } });
       const sel = MV.$("#markSel");
       if (!sel || !document.body.contains(sel)) return;
       const old = sel.querySelector('option[value="plan"]');
       if (old) old.remove();
       planMarks = detail.markers || null;
-      sel.insertAdjacentHTML("afterbegin", `<option value="plan">验证过的组合</option>`);
+      sel.insertAdjacentHTML("afterbegin", `<option value="plan">${MV.esc(label)}</option>`);
       markMode = "plan";
       sel.value = "plan";
       paintMarks();
-    } catch (_error) { /* chart marks are optional */ }
+    } catch (error) { MV.toast(error.message, true); }
+  };
+  const showAppliedMarks = (plan) => {
+    if (!plan || !plan.ok || k !== "1d") return;
+    if ((localStorage.getItem("mv-marks") || "current") !== "current" && markMode !== "current") return;
+    showSpecMarks(plan.spec, plan.kind === "map" ? "验证过的换挡表" : "验证过的组合");
   };
   Promise.all([
     MV.api("/api/rules"),
@@ -501,7 +564,7 @@ MV.pages.stock = async (view, params) => {
         <div class="ai-pick">
           ${pickName ? `<span>${res.ai ? "AI" : "程序"}提到：<b class="cyan">${MV.esc(pickName)}</b></span>`
             : `<span class="muted">${res.ai ? "AI 建议观望，或没有给出可识别的策略。" : "程序没有找到可靠的单一策略。"}</span>`}
-          <span class="small muted">自动下单只用右侧验证过的组合，不按这段文字下单。</span>
+          <span class="small muted">自动下单只用右侧验证过的那一套，不按这段文字下单。</span>
         </div>
         <p class="small muted" style="margin:8px 0 0">${MV.esc(res.disclaimer)}</p>`;
       chat.length = 0;

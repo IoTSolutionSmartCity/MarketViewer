@@ -46,7 +46,7 @@ from .service import (
     stock_view,
 )
 from .store import Store
-from .switchmap import cached_switch_map
+from .switchmap import cached_switch_map, switch_brief
 from .strategies import BY_ID
 from .trader import Trader
 from .updater import Updater
@@ -411,10 +411,13 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
     def overview():
         monitored = store.stocks(monitored_only=True)
         fit_error = ""
+        last_bar = {stock["code"]: store.bounds(stock["code"], "1d") for stock in monitored}
         todo = [
             stock for stock in monitored
-            if (store.bounds(stock["code"], "1d").get("n") or 0) >= 80
-            and ((stock["code"], "1d") not in LAST_STATE or not store.fit(stock["code"], "1d"))
+            if (last_bar[stock["code"]].get("n") or 0) >= 80
+            and ((stock["code"], "1d") not in LAST_STATE or not store.fit(stock["code"], "1d")
+                 or ((last_bar[stock["code"]].get("n") or 0) >= 240
+                     and switch_brief(stock["code"], last_bar[stock["code"]].get("last")) is None))
         ]
         fitted = 0
         deadline = time.time() + 3
@@ -423,6 +426,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
                 break
             try:
                 compute_fit(store, stock["code"], "1d", costs(), int(stock.get("lot_size") or 0))
+                cached_switch_map(store, stock["code"], costs())
             except Exception as exc:
                 fit_error = str(exc)
                 break
@@ -462,6 +466,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
                 "session": session_name(sessions.get(stock["code"])),
                 "last_update": stock.get("last_update"),
                 **dashboard_hint(store, stock["code"]),
+                "switch": switch_brief(stock["code"], last_bar[stock["code"]].get("last")),
             })
         funds, positions, fund_error = mode_funds()
         orders, order_error = [], ""

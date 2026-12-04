@@ -10,6 +10,7 @@ Every piece only looks at the current candle and earlier ones.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import numpy as np
@@ -17,7 +18,7 @@ import pandas as pd
 
 from .indicators import adx as adx_fn
 from .indicators import sma
-from .states import annotate
+from .states import annotate, settled_states
 from .strategies import BY_ID
 
 FILTERS = {
@@ -51,7 +52,27 @@ def spec_key(spec: dict) -> str:
     return json.dumps(spec, sort_keys=True, ensure_ascii=False)
 
 
+MAP_STATES = ("up", "down", "range", "squeeze", "neutral")
+_BY_PLAN: dict[str, dict] = {}
+
+
+def plan_spec(pid: str) -> dict | None:
+    """The fixed plan behind an id from all_specs()."""
+    if not _BY_PLAN:
+        _BY_PLAN.update({spec_id(spec): spec for spec in all_specs()})
+    return _BY_PLAN.get(pid)
+
+
+def holding_after(signal) -> np.ndarray:
+    """1 while the last order was a buy, 0 after a sell. Item i is the holding after bar i's signal."""
+    sig = np.asarray(signal, dtype=float)
+    marks = pd.Series(np.where(sig == 1, 1.0, np.where(sig == -1, 0.0, np.nan)))
+    return marks.ffill().fillna(0.0).to_numpy()
+
+
 def spec_id(spec: dict) -> str:
+    if spec.get("map"):
+        return "map:" + hashlib.md5(spec_key(spec).encode()).hexdigest()[:10]
     if spec.get("regime"):
         return f"regime:{spec['regime']['trend']}|{spec['regime']['range']}"
     parts = [spec["entry"]]
@@ -63,6 +84,8 @@ def spec_id(spec: dict) -> str:
 
 
 def spec_kind(spec: dict) -> str:
+    if spec.get("map"):
+        return "map"
     if spec.get("regime"):
         return "regime"
     if spec.get("exit"):
@@ -77,6 +100,7 @@ KIND_NAME = {
     "filter": "策略 + 过滤",
     "backup": "A 进场，B 兜底",
     "regime": "按走势切换",
+    "map": "按走势换挡",
 }
 
 
@@ -86,6 +110,9 @@ def _name(sid: str) -> str:
 
 
 def spec_label(spec: dict) -> str:
+    if spec.get("map"):
+        used = {pid for state, pid in spec["map"].items() if pid != "cash" and state != "neutral"}
+        return f"按走势换挡（{len(used)} 套组合轮换）"
     if spec.get("regime"):
         return f"趋势期用「{_name(spec['regime']['trend'])}」，其余时间用「{_name(spec['regime']['range'])}」"
     text = f"「{_name(spec['entry'])}」"
@@ -103,6 +130,14 @@ def validate(spec) -> dict:
         spec = json.loads(spec)
     if not isinstance(spec, dict):
         raise ValueError("方案格式不对")
+    if spec.get("map"):
+        table = {}
+        for state in MAP_STATES:
+            pid = str(spec["map"].get(state) or "cash")
+            if pid != "cash" and plan_spec(pid) is None:
+                raise ValueError("换挡表里有不认识的组合")
+            table[state] = pid
+        return {"map": table, "confirm": max(1, min(10, int(spec.get("confirm") or 3)))}
     if spec.get("regime"):
         regime = spec["regime"]
         if regime.get("trend") not in BY_ID or regime.get("range") not in BY_ID:
@@ -166,6 +201,16 @@ class SignalBook:
 
     def build(self, spec: dict) -> np.ndarray:
         spec = validate(spec)
+        if spec.get("map"):
+            regime = settled_states(self.states, spec["confirm"])
+            n = len(self.df)
+            hold = {
+                pid: np.zeros(n) if pid == "cash" else holding_after(self.build(plan_spec(pid)))
+                for pid in set(spec["map"].values())
+            }
+            target = np.array([hold[spec["map"][regime[i]]][i] for i in range(n)])
+            before = np.r_[0.0, target[:-1]]
+            return np.where(target > before, 1, np.where(target < before, -1, 0)).astype(int)
         if spec.get("regime"):
             trend = self.signal(spec["regime"]["trend"])
             other = self.signal(spec["regime"]["range"])

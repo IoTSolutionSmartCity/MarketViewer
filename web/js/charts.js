@@ -103,7 +103,7 @@ MV.charts = {
       color: !turn.major ? "#56627280" : turn.dir === "up" ? up : turn.dir === "down" ? down : "#f2b632",
       shape: turn.major ? "square" : "circle",
       size: turn.major ? 1 : 0.5,
-      text: turn.major ? `${turn.dir === "up" ? "▲" : turn.dir === "down" ? "▼" : "◆"}${turn.kind_name || ""}` : "",
+      text: "",
     }));
   },
 

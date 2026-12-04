@@ -1,5 +1,6 @@
 /* 总览: the monitored list fills the page. Picking stocks and K-line downloads live on 选股. */
 MV.pages.dash = async (view) => {
+  const ACTION = { buy: ["买入", "up"], sell: ["卖出", "down"], hold: ["继续持有", "ok"], flat: ["空仓等待", ""] };
   view.classList.add("fill-page");
   view.innerHTML = `
     <div class="page-head">
@@ -37,17 +38,19 @@ MV.pages.dash = async (view) => {
     if (data.fit_pending) setTimeout(() => { if (MV.state.page === "dash" && MV.$("#monitor")) loadOverview(); }, 4000);
     MV.$("#monitor").innerHTML = data.rows.length ? `<table><thead><tr>
         <th>股票</th><th>近30根</th><th class="num">最新</th><th class="num">涨跌</th>
-        <th data-tip="现在是在涨、在跌、来回震荡，还是波动很小在蓄力。按日线判断。">走势 ⓘ</th>
-        <th data-tip="在现在这种走势下，历史上平均每笔赚得最多的一套买卖规则。">更贴的策略 ⓘ</th>
-        <th data-tip="这套规则在上一根走完的日线上说的是买、卖，还是不动（观望）。大多数日子都是观望。">信号 ⓘ</th><th data-tip="交易所现在是开盘、午休还是收盘。">时段</th><th data-tip="本地K线上次更新的时间。">更新</th></tr></thead><tbody>
+        <th data-tip="现在是在涨、在跌、来回震荡，还是波动很小在蓄力。按日线判断，连续几根确认之后才算。">走势 ⓘ</th>
+        <th data-tip="这种走势下，换挡表选的那一套进出组合。带「没通过」的是检验期没有跑赢一直持有，只当参考。">这种走势用哪套 ⓘ</th>
+        <th data-tip="按那一套，上一根日线走完之后该做什么。大多数日子是继续持有或空仓等待。">动作 ⓘ</th>
+        <th data-tip="走势是不是快要变了。变了就要换成另一套组合。">换挡 ⓘ</th><th data-tip="交易所现在是开盘、午休还是收盘。">时段</th><th data-tip="本地K线上次更新的时间。">更新</th></tr></thead><tbody>
       ${data.rows.map((r) => `<tr class="click" data-code="${MV.esc(r.code)}">
         <td><span class="code-cell mono">${MV.esc(r.code)}</span> <span class="name-cell">${MV.esc(r.name)}</span> ${r.holding ? `<span class="tag amber">持仓</span>` : ""}</td>
         <td>${MV.spark(r.spark)}</td>
         <td class="num">${MV.num(r.last, 3)}</td>
         <td class="num ${MV.cls(r.change)}">${MV.pct(r.change)}</td>
-        <td>${r.state ? MV.stateTag(r.state) : `<span class="muted">${r.last === null || r.last === undefined ? "还没有K线" : "K线不够或在计算"}</span>`}</td>
-        <td>${MV.esc(r.strategy_name || "—")}${r.too_few ? ` <span class="tag" data-tip="成交少于 30 笔，结论不可靠。">样本少</span>` : ""}</td>
-        <td><span class="tag ${r.signal === "买入" ? "up" : r.signal === "卖出" ? "down" : ""}">${MV.esc(r.signal || "—")}</span></td>
+        <td>${r.switch ? `${MV.stateTag(r.switch.regime)} <span class="muted small">${r.switch.regime_bars} 根</span>` : r.state ? MV.stateTag(r.state) : `<span class="muted">${r.last === null || r.last === undefined ? "还没有K线" : "K线不够或在计算"}</span>`}</td>
+        <td class="wrap combo">${r.switch ? `${MV.esc(r.switch.plan_label)}${r.switch.verified ? "" : ` <span class="tag" data-tip="换挡表在检验期没有做到比一直持有更好，只当参考，不会拿来自动下单。">没通过</span>`}` : `<span class="muted">${r.state ? "日线不到一年，还不能检验" : "—"}</span>`}</td>
+        <td>${r.switch ? `<span class="tag ${ACTION[r.switch.action][1]}">${ACTION[r.switch.action][0]}</span>` : `<span class="muted">—</span>`}</td>
+        <td>${r.switch && r.switch.pending ? `<span class="tag amber" data-tip="最近 ${r.switch.pending.count} 根已经是「${MV.esc(r.switch.pending.state_name)}」，连续满 ${r.switch.pending.need} 根就换成「${MV.esc(r.switch.pending.label)}」。">可能换 ${r.switch.pending.count}/${r.switch.pending.need}</span>` : r.switch && r.switch.regime_bars <= 5 ? `<span class="tag sim">刚换 ${r.switch.regime_bars} 根</span>` : `<span class="muted">—</span>`}</td>
         <td class="muted">${MV.esc(r.session || "")}</td>
         <td class="muted">${MV.ago(r.last_update)}</td>
       </tr>`).join("")}</tbody></table>` : `<div class="empty">还没有监控的股票。<a href="#/pick">去选股页</a>从富途自选里加入。</div>`;
