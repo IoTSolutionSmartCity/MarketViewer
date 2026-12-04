@@ -112,6 +112,9 @@ MIGRATIONS = [
     "ALTER TABLE stocks ADD COLUMN price_mode TEXT NOT NULL DEFAULT 'qfq'",
     "ALTER TABLE stocks ADD COLUMN rehab_ts INTEGER",
     "ALTER TABLE fit_results ADD COLUMN pick_score REAL",
+    "ALTER TABLE stocks ADD COLUMN allow_short INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE stocks ADD COLUMN short_ok INTEGER",
+    "ALTER TABLE stocks ADD COLUMN short_fee_rate REAL",
 ]
 
 DERIVED = {
@@ -359,6 +362,18 @@ class Store:
                 self._conn.execute("UPDATE stocks SET lot_size=? WHERE code=?", (int(lot_size), code))
             if monitored is not None:
                 self._conn.execute("UPDATE stocks SET monitored=? WHERE code=?", (1 if monitored else 0, code))
+            self._conn.commit()
+
+    def set_short(self, code: str, allow: bool | None = None, terms: tuple[bool, float] | None = None) -> None:
+        """`allow` is the user's choice. `terms` is what the broker reported: (may be shorted, yearly fee)."""
+        with self._lock:
+            if allow is not None:
+                self._conn.execute("UPDATE stocks SET allow_short=? WHERE code=?", (1 if allow else 0, code))
+            if terms is not None:
+                self._conn.execute(
+                    "UPDATE stocks SET short_ok=?, short_fee_rate=? WHERE code=?",
+                    (1 if terms[0] else 0, float(terms[1]), code),
+                )
             self._conn.commit()
 
     def set_holdings(self, codes: set[str]) -> None:

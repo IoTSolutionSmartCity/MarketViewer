@@ -46,7 +46,7 @@ from .service import (
     stock_view,
 )
 from .store import Store
-from .switchmap import cached_switch_map, switch_brief
+from .switchmap import cached_switch_map, forget_switch_map, short_terms, switch_brief
 from .strategies import BY_ID
 from .trader import Trader
 from .updater import Updater
@@ -554,6 +554,33 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         await asyncio.to_thread(trader._rule, rule)
         return dump({"rules": store.rules(), "plan": plan, "note": trader.status.get("auto_note") or ""})
 
+    @app.post("/api/stock/short")
+    async def set_short(request: Request):
+        """Turn short plans on or off for one stock's analysis, and ask Futu for its borrow fee."""
+        body = await _json(request)
+        code = str(body.get("code") or "").strip().upper()
+        if not store.stock(code):
+            raise ValueError("本地没有这只股票，先监控它")
+        note = ""
+        terms = None
+        if body.get("on"):
+            if client.connected and client.trade is not None:
+                try:
+                    terms = await asyncio.to_thread(client.short_terms, code)
+                except FutuError as exc:
+                    note = f"没有从富途读到这只股票的做空条件（{exc}），先按设置页的借股费率算。"
+            else:
+                note = "还没连接 OpenD，读不到富途的借股费率，先按设置页的费率算。"
+        store.set_short(code, bool(body.get("on")), terms)
+        forget_switch_map(code)
+        return dump({**short_terms(store, code, costs()), "note": note})
+
+    def lab_costs(code: str, short: bool) -> dict:
+        """Short tests charge this stock's own borrow fee when Futu has reported one."""
+        if not short:
+            return costs()
+        return {**costs(), "short_borrow_rate": short_terms(store, code, costs())["rate"]}
+
     @app.get("/api/switchmap")
     async def switchmap(code: str):
         return dump(await asyncio.to_thread(cached_switch_map, store, code, costs()))
@@ -594,7 +621,7 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
         if k not in KS:
             raise ValueError("不支持的周期")
         result = await asyncio.to_thread(
-            lab, store, code, k, costs(), float(body.get("cash") or 100_000),
+            lab, store, code, k, lab_costs(code, bool(body.get("short"))), float(body.get("cash") or 100_000),
             _bound(body.get("start")), _bound(body.get("end"), True), bool(body.get("short")),
         )
         return dump(result)
@@ -602,9 +629,10 @@ def create_app(config_path=None, db_path=None, auto_connect: bool = True) -> Fas
     @app.post("/api/lab/plan")
     async def lab_plan_route(request: Request):
         body = await _json(request)
+        code = str(body.get("code") or "")
         result = await asyncio.to_thread(
-            lab_plan, store, str(body.get("code") or ""), str(body.get("k") or "1d"),
-            body.get("spec") or {}, costs(), float(body.get("cash") or 100_000),
+            lab_plan, store, code, str(body.get("k") or "1d"),
+            body.get("spec") or {}, lab_costs(code, True), float(body.get("cash") or 100_000),
             _bound(body.get("start")), _bound(body.get("end"), True), bool(body.get("short")),
         )
         return dump(result)

@@ -415,6 +415,10 @@ class Trader:
                 self.status["auto_note"] = f"{code} 还有未成交的订单，这次信号不再下单"
                 return
         held = self._held_qty(rule["trd_env"], account, code)
+        if side_signal == 2:
+            # Automatic orders never open a short. A short step only sells what is held.
+            self.status["auto_note"] = f"{code} 这一步是卖空。自动下单不做空，只把持仓卖掉；要做空请自己下单"
+            side_signal = -1
         if side_signal == 1 and held > 0:
             return
         if side_signal == -1 and held <= 0:

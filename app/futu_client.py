@@ -234,6 +234,19 @@ class FutuClient:
         rows = _frame(data)
         return rows[0] if rows else {}
 
+    def short_terms(self, code: str) -> tuple[bool, float] | None:
+        """Futu's own answer for one stock: may it be shorted, and the yearly borrow fee as a fraction.
+
+        The library always asks the first real account. Reading it needs no unlock and places nothing.
+        """
+        with self._lock:
+            ret, data = self._need_trade().get_margin_ratio([code])
+            rows = _frame(self._check(ret, data))
+        if not rows:
+            return None
+        # Futu gives short_fee_rate as a percent figure (4.5 means 4.5% a year).
+        return bool(rows[0].get("is_short_permit")), float(rows[0].get("short_fee_rate") or 0) / 100
+
     def positions(self, trd_env: str, acc_id: str, refresh: bool = False) -> list[dict]:
         data = self._call_trade(
             self._need_trade().position_list_query,

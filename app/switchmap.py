@@ -15,7 +15,7 @@ import pandas as pd
 
 from .backtest import market_of
 from .indicators import compute
-from .plans import MAP_STATES, SignalBook, all_specs, holding_after, spec_id, spec_label, validate
+from .plans import MAP_STATES, SHORT, SignalBook, all_specs, holding_after, mirrored, spec_id, spec_label, validate
 from .states import STATE_NAME, annotate, settled_states
 from .util import date_str
 
@@ -45,15 +45,31 @@ def cost_rate(code: str, costs: dict) -> float:
     return float(costs["other_rate"]) + float(costs["other_slippage_bps"]) / 10000
 
 
-def bar_pnl(open_: np.ndarray, close: np.ndarray, pos: np.ndarray, cost: float) -> np.ndarray:
-    """Close-to-close while holding, open-to-close on the entry day, gap only on the exit day."""
+def bar_pnl(open_: np.ndarray, close: np.ndarray, pos: np.ndarray, cost: float,
+            borrow: np.ndarray | None = None) -> np.ndarray:
+    """Return of each bar for a position of 1 (long), -1 (short) or 0.
+
+    Long: close-to-close while holding, open-to-close on the entry day, the gap on the exit day.
+    Short: a fixed number of shares sold at the entry open, so the gain is measured against that
+    entry price until it is bought back. `borrow` is the fee for each bar spent short.
+    """
     before = np.r_[0.0, pos[:-1]]
     last_close = np.r_[1.0, close[:-1]]
     gap = np.ones(len(close))
     np.divide(open_, last_close, out=gap, where=(before > 0) & (last_close > 0) & (open_ > 0))
     day = np.ones(len(close))
     np.divide(close, open_, out=day, where=(pos > 0) & (open_ > 0))
-    return gap * day - 1 - cost * (pos != before)
+    out = gap * day
+    if (pos < 0).any():
+        entry = pd.Series(np.where((pos < 0) & (before >= 0), open_, np.nan)).ffill().to_numpy()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            worth = np.where(pos < 0, np.maximum(2 - close / entry, 0.01), 1.0)
+            bought_back = np.maximum(2 - open_ / entry, 0.01)
+        earlier = np.r_[1.0, worth[:-1]]
+        out *= np.where(pos < 0, worth / earlier, np.where(before < 0, bought_back / earlier, 1.0))
+        if borrow is not None:
+            out -= np.where(pos < 0, borrow, 0.0)
+    return out - 1 - cost * np.abs(pos - before)
 
 
 def compound(ret: np.ndarray, mask: np.ndarray | None = None) -> float:
@@ -92,8 +108,10 @@ def assign_plans(states: list[str], returns: dict[str, np.ndarray], split: int) 
     return {state: (_pick(ids, logs, early & (arr == state)) if ids else "cash") for state in STATES}
 
 
-def _plans(frame: pd.DataFrame, states: list[str], code: str, costs: dict):
+def _plans(frame: pd.DataFrame, states: list[str], code: str, costs: dict, borrow: np.ndarray | None):
+    """Every plan's position and bar returns. With `borrow`, each plan also gets a short twin."""
     book = SignalBook(frame, states)
+    flipped = SignalBook(mirrored(frame)) if borrow is not None else None
     open_ = frame["o"].to_numpy(dtype=float)
     close = frame["c"].to_numpy(dtype=float)
     cost = cost_rate(code, costs)
@@ -106,6 +124,11 @@ def _plans(frame: pd.DataFrame, states: list[str], code: str, costs: dict):
         held[pid] = holding_after(book.build(spec))
         returns[pid] = bar_pnl(open_, close, np.r_[0.0, held[pid][:-1]], cost)
         labels[pid] = spec_label(spec)
+        if flipped is not None:
+            twin = SHORT + pid
+            held[twin] = -holding_after(flipped.build(spec))
+            returns[twin] = bar_pnl(open_, close, np.r_[0.0, held[twin][:-1]], cost, borrow)
+            labels[twin] = "卖空：" + labels[pid]
     hold = bar_pnl(open_, close, np.ones(n), cost)
     return returns, labels, held, hold, cost
 
@@ -160,19 +183,21 @@ def _watch(frame: pd.DataFrame, ind: dict, choice: dict, labels: dict, regime_no
     ]
 
 
-def switch_map(frame: pd.DataFrame, code: str, costs: dict) -> dict:
+def switch_map(frame: pd.DataFrame, code: str, costs: dict, borrow_rate: float | None = None) -> dict:
+    """`borrow_rate` is the yearly fee for borrowed shares. Give it to let short plans compete; None is long only."""
     frame = frame.reset_index(drop=True)
     n = len(frame)
     if n < MIN_BARS:
         return {"empty": True, "message": f"日线只有 {n} 根，至少要 {MIN_BARS} 根（大约一年）才能一段一段地检验换挡。"}
     ind = compute(frame)
     states = annotate(frame, ind)["states"]
-    returns, labels, held, hold, cost = _plans(frame, states, code, costs)
+    ts = frame["ts"].to_numpy(dtype=np.int64)
+    borrow = None if borrow_rate is None else float(borrow_rate) / 365 * np.r_[1.0, np.diff(ts) / 86400]
+    returns, labels, held, hold, cost = _plans(frame, states, code, costs, borrow)
     ids = [pid for pid in returns if pid != "cash"]
-    logs = np.log1p(np.vstack([returns[pid] for pid in ids]))
+    logs = np.log1p(np.maximum(np.vstack([returns[pid] for pid in ids]), -0.99))
     open_ = frame["o"].to_numpy(dtype=float)
     close = frame["c"].to_numpy(dtype=float)
-    ts = frame["ts"].to_numpy(dtype=np.int64)
     index = np.arange(n)
     settled = {need: settled_states(states, need) for need in CONFIRMS}
     seen = {need: [line[0]] + line[:-1] for need, line in settled.items()}
@@ -183,7 +208,9 @@ def switch_map(frame: pd.DataFrame, code: str, costs: dict) -> dict:
         for need in CONFIRMS:
             arr = np.array(seen[need])
             pick = {state: _pick(ids, logs, (index < upto) & (arr == state)) for state in STATES}
-            gain = float(np.log1p(bar_pnl(open_[:upto], close[:upto], _stitch(pick, seen[need], held, 0, upto), cost)).sum())
+            trial = bar_pnl(open_[:upto], close[:upto], _stitch(pick, seen[need], held, 0, upto), cost,
+                            None if borrow is None else borrow[:upto])
+            gain = float(np.log1p(np.maximum(trial, -0.99)).sum())
             if best is None or gain > best[0]:
                 best = (gain, need, pick)
         return best[1], best[2]
@@ -210,7 +237,7 @@ def switch_map(frame: pd.DataFrame, code: str, costs: dict) -> dict:
             used[i] = pick[known[i]]
     known_arr = np.array(known)
     test = index >= start
-    map_ret = bar_pnl(open_, close, map_pos, cost)
+    map_ret = bar_pnl(open_, close, map_pos, cost, borrow)
     single_ret = bar_pnl(open_, close, single_pos, cost)
     final_single = _pick(ids, logs, index < n)
 
@@ -272,7 +299,12 @@ def switch_map(frame: pd.DataFrame, code: str, costs: dict) -> dict:
     now_plan = final[regime[-1]]
     target = held[now_plan][-1]
     before = held[final[regime[-2]]][-2]
-    action = "buy" if target > before else "sell" if target < before else "hold" if target else "flat"
+    if target > 0:
+        action = "hold" if before > 0 else "buy"
+    elif target < 0:
+        action = "hold_short" if before < 0 else "short"
+    else:
+        action = "sell" if before > 0 else "cover" if before < 0 else "flat"
     pending = None
     if states[-1] not in ("neutral", regime[-1]):
         pending = {
@@ -288,13 +320,15 @@ def switch_map(frame: pd.DataFrame, code: str, costs: dict) -> dict:
         "as_of": date_str(ts[-1]),
         "as_of_ts": int(ts[-1]),
         "confirm": confirm,
+        "shorts": borrow_rate is not None,
+        "borrow_rate": borrow_rate,
         "spec": spec,
         "map_id": spec_id(spec),
         "now": {
             "state": regime[-1], "state_name": STATE_NAME[regime[-1]],
             "since": date_str(ts[since]), "since_ts": int(ts[since]), "bars": n - since,
             "plan": now_plan, "label": labels[now_plan],
-            "holding": bool(target), "action": action,
+            "position": int(target), "action": action,
             "raw_state": states[-1], "raw_state_name": STATE_NAME[states[-1]],
             "pending": pending,
         },
@@ -333,20 +367,36 @@ def switch_brief(code: str, last_ts: int | None) -> dict | None:
     }
 
 
+def short_terms(store, code: str, costs: dict) -> dict:
+    """Whether short plans may be considered for this stock, and the yearly borrow fee to charge them."""
+    meta = store.stock(code) or {}
+    known = meta.get("short_fee_rate") is not None
+    return {
+        "asked": bool(meta.get("allow_short")),
+        "permitted": None if meta.get("short_ok") is None else bool(meta.get("short_ok")),
+        "rate": float(meta["short_fee_rate"]) if known else float(costs.get("short_borrow_rate", 0.03)),
+        "rate_from": "futu" if known else "default",
+    }
+
+
 def cached_switch_map(store, code: str, costs: dict) -> dict:
+    terms = short_terms(store, code, costs)
+    terms["used"] = terms["asked"] and terms["permitted"] is not False
     rows = store.candles(code, "1d")
     if len(rows) > 8000:
         rows = rows[-8000:]
     if len(rows) < MIN_BARS:
-        return {"empty": True, "code": code, "message": f"日线只有 {len(rows)} 根，至少要 {MIN_BARS} 根（大约一年）。"}
+        return {"empty": True, "code": code, "short": terms,
+                "message": f"日线只有 {len(rows)} 根，至少要 {MIN_BARS} 根（大约一年）。"}
     frame = pd.DataFrame(rows).reset_index(drop=True)
+    borrow_rate = terms["rate"] if terms["used"] else None
     key = (code, int(frame["ts"].iloc[-1]), len(frame), float(frame["c"].iloc[0]), float(frame["c"].iloc[-1]),
-           round(cost_rate(code, costs), 6))
+           round(cost_rate(code, costs), 6), borrow_rate)
     if key not in _CACHE:
-        result = switch_map(frame, code, costs)
+        result = switch_map(frame, code, costs, borrow_rate)
         result["code"] = code
         _CACHE[key] = result
         if len(_CACHE) > 300:
             _CACHE.pop(next(iter(_CACHE)))
     _LATEST[code] = _CACHE[key]
-    return _CACHE[key]
+    return {**_CACHE[key], "short": terms}

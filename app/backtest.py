@@ -98,8 +98,9 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
                  short: bool = False) -> dict:
     """Execute signal[i] at the open of bar i+1. `start`/`end` bound the signal index.
 
-    With `short`, a 1 sells borrowed shares and a -1 buys them back; a yearly
-    borrow fee is charged for the days held.
+    A 1 goes long, a 2 goes short and a -1 closes whatever is open. A position
+    is long or short, never both: the opposite order closes it first. With
+    `short`, a 1 is read as a 2. Shorts pay a yearly borrow fee for the days held.
     shortcut: no margin call or forced buy-back is modelled, add one before shorts leave the simulator.
 
     Only bars with a signal are visited in Python; the equity curve is filled in
@@ -127,8 +128,7 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
     trades = []
     events = []
     lot = lot_of(code, lot_size)
-    way = -1 if short else 1
-    borrow_rate = float(costs.get("short_borrow_rate", 0.03)) if short else 0.0
+    borrow_rate = float(costs.get("short_borrow_rate", 0.03))
     for signal_i in np.flatnonzero(sig):
         signal_i = int(signal_i)
         if signal_i < start or signal_i >= stop_at or signal_i + 1 >= n:
@@ -138,7 +138,35 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
         price = float(opens[i])
         if not np.isfinite(price) or price <= 0:
             continue
-        if side == 1 and shares == 0:
+        if side not in (1, 2, -1):
+            continue
+        want = 0 if side == -1 else -1 if (side == 2 or short) else 1
+        have = (shares > 0) - (shares < 0)
+        if have and want != have:
+            qty = abs(shares)
+            base = entry_price * qty
+            days = (int(times[i]) - int(times[entry_i + 1])) / 86400
+            cost = trade_cost(code, price, qty, "SELL" if have > 0 else "BUY", costs)
+            if have < 0:
+                cost += borrow_rate * base * days / 365
+            equity_cash += have * price * qty - cost
+            pnl = have * (price - entry_price) * qty - cost - entry_cost
+            trades.append({
+                "entry_index": entry_i,
+                "exit_index": signal_i,
+                "entry_ts": int(times[entry_i + 1]),
+                "exit_ts": int(times[i]),
+                "entry": entry_price,
+                "exit": price,
+                "qty": qty,
+                "side": "short" if have < 0 else "long",
+                "pnl": pnl,
+                "pnl_pct": (pnl / base) if base else 0.0,
+                "state": states[entry_i] if entry_i is not None else "neutral",
+            })
+            shares = 0
+            events.append((i, equity_cash, 0))
+        if want and shares == 0:
             distance = price * 0.05
             if atr_values is not None and signal_i < len(atr_values):
                 raw = atr_values[signal_i]
@@ -153,37 +181,16 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
             if lot > 1:
                 qty = (qty // lot) * lot
             while qty > 0:
-                cost = trade_cost(code, price, qty, "SELL" if short else "BUY", costs)
+                cost = trade_cost(code, price, qty, "BUY" if want > 0 else "SELL", costs)
                 if price * qty + cost <= equity_cash:
-                    equity_cash -= way * price * qty + cost
-                    shares = way * qty
+                    equity_cash -= want * price * qty + cost
+                    shares = want * qty
                     entry_price = price
                     entry_cost = cost
                     entry_i = signal_i
                     events.append((i, equity_cash, shares))
                     break
                 qty -= lot
-        elif side == -1 and shares != 0:
-            qty = abs(shares)
-            base = entry_price * qty
-            days = (int(times[i]) - int(times[entry_i + 1])) / 86400
-            cost = trade_cost(code, price, qty, "BUY" if short else "SELL", costs) + borrow_rate * base * days / 365
-            equity_cash += way * price * qty - cost
-            pnl = way * (price - entry_price) * qty - cost - entry_cost
-            trades.append({
-                "entry_index": entry_i,
-                "exit_index": signal_i,
-                "entry_ts": int(times[entry_i + 1]),
-                "exit_ts": int(times[i]),
-                "entry": entry_price,
-                "exit": price,
-                "qty": qty,
-                "pnl": pnl,
-                "pnl_pct": (pnl / base) if base else 0.0,
-                "state": states[entry_i] if entry_i is not None else "neutral",
-            })
-            shares = 0
-            events.append((i, equity_cash, 0))
     cash_line = np.full(n, float(cash))
     share_line = np.zeros(n)
     for index, (bar, cash_after, shares_after) in enumerate(events):
@@ -198,8 +205,9 @@ def run_backtest(df: pd.DataFrame, signal: pd.Series, code: str, costs: dict,
             "entry_ts": int(times[entry_i + 1]),
             "entry": entry_price,
             "qty": abs(shares),
+            "side": "short" if shares < 0 else "long",
             "mark": last,
-            "pnl_pct": way * (last - entry_price) / entry_price if entry_price else 0.0,
+            "pnl_pct": (1 if shares > 0 else -1) * (last - entry_price) / entry_price if entry_price else 0.0,
         }
     curve = []
     if keep_curve:

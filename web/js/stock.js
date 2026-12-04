@@ -114,7 +114,8 @@ MV.pages.stock = async (view, params) => {
           </div>
         </section>
         <section class="card" id="switchCard">
-          <div class="card-head"><h2>规律和换挡</h2><span class="sub">先认出现在是哪种走势，每种走势配一套进出组合。走势确认变了才换下一套。按日线算</span></div>
+          <div class="card-head"><h2>规律和换挡</h2><span class="sub">先认出现在是哪种走势，每种走势配一套进出组合。走势确认变了才换下一套。按日线算</span>
+            <button class="sm" id="shortToggle" hidden data-tip="打开后，分析会把「卖空」也当成一种做法：下跌时可能选一套卖空的组合。只影响这只股票。"></button></div>
           <div id="switchBody">${MV.loading("正在一段一段地检验每种走势该用哪套组合…")}</div>
         </section>
         <section class="card" id="planCard"></section>
@@ -152,12 +153,41 @@ MV.pages.stock = async (view, params) => {
       </div>
     </div>`;
 
-  const ACTION = { buy: ["买入", "up"], sell: ["卖出", "down"], hold: ["继续持有", "ok"], flat: ["空仓等待", ""] };
+  const ACTION = {
+    buy: ["买入", "up"], sell: ["卖出", "down"], hold: ["继续持有", "ok"], flat: ["空仓等待", ""],
+    short: ["卖空", "down"], cover: ["买回（平掉空头）", "up"], hold_short: ["继续做空", "amber"],
+  };
+  const paintShortToggle = (terms) => {
+    const btn = MV.$("#shortToggle");
+    if (!btn || !terms) return;
+    btn.hidden = false;
+    btn.className = `sm ${terms.asked ? "primary" : ""}`;
+    btn.textContent = terms.asked ? "考虑做空：开" : "考虑做空：关";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const res = await MV.api("/api/stock/short", { body: { code, on: !terms.asked } });
+        if (res.note) MV.toast(res.note, true);
+        MV.toast(res.asked ? "已把做空算进这只股票的分析，正在重新计算" : "已关掉做空，正在重新计算");
+        MV.$("#switchBody").innerHTML = MV.loading("正在重新检验…");
+        loadSwitch();
+        loadApplied();
+      } catch (error) { MV.toast(error.message, true); }
+      btn.disabled = false;
+    };
+  };
   const paintSwitch = (map) => {
     const box = MV.$("#switchBody");
     if (!box) return;
+    paintShortToggle(map.short);
     if (map.empty) { box.innerHTML = `<p class="muted">${MV.esc(map.message || "日线不够")}</p>`; return; }
     const now = map.now;
+    const st = map.short || {};
+    const shortLine = !st.asked ? ""
+      : st.permitted === false ? `<p class="small amber" style="margin:8px 0 0">富途显示这只股票现在不能做空，所以下面的分析里没有做空。</p>`
+      : `<p class="small muted" style="margin:8px 0 0">已把做空算进去。同一时间只会是做多、做空、空仓里的一种：要卖空，先把持有的卖掉；要买入，先把空头买回。
+          每次买卖按设置页的手续费扣；做空另外按每年 ${MV.pct(st.rate, 2, false)} 扣借股费（${st.rate_from === "futu" ? "富途报的这只股票的融券参考利率" : "设置页的默认值，还没从富途读到这只股票的费率"}）。
+          没有算进去的：追加保证金、被强制买回、分红要补给对方。</p>`;
     const c = map.check;
     const [actName, actCls] = ACTION[now.action] || ACTION.flat;
     const tile = (name, ret, fall, note) => `<div class="tile"><div class="k">${name}</div><div class="v ${MV.cls(ret)}">${MV.pct(ret, 1)}</div><div class="k">${fall === null ? note : `中途最深跌 ${MV.pct(fall, 1, false)}`}</div></div>`;
@@ -184,7 +214,9 @@ MV.pages.stock = async (view, params) => {
         <span class="tag ${actCls}" data-tip="按换挡表，上一根日线走完之后应该处在什么状态。">${actName}</span>
       </div>
       ${now.raw_state !== now.state && !now.pending ? `<p class="small muted" style="margin:8px 0 0">今天这一根单看是「${MV.esc(now.raw_state_name)}」，方向不清楚的时候不换，沿用上一个确认过的走势。所以下面「现在」那一行的条件今天不一定都打勾。</p>` : ""}
-      ${now.state === "down" ? `<p class="small muted" style="margin:8px 0 0">下跌趋势里，这里的做法是卖出后空仓等待，不是做空。程序里的组合只做多，没有做空的证据。想知道做空在这只股票的历史上行不行，<a href="#/lab?code=${encodeURIComponent(code)}&k=1d&short=1">到模拟器里按做空测一遍 →</a></p>` : ""}
+      ${shortLine}
+      <div id="shortHeld"></div>
+      ${now.state === "down" && !st.asked ? `<p class="small muted" style="margin:8px 0 0">下跌趋势里，这里的做法是卖出后空仓等待，不是做空。想让分析把卖空也算进去，点上面的「考虑做空」。只想看做空在历史上行不行，<a href="#/lab?code=${encodeURIComponent(code)}&k=1d&short=1">到模拟器里按做空测一遍 →</a></p>` : ""}
       ${now.pending ? `<div class="banner" style="margin:10px 0 0">可能要换：最近 ${now.pending.count} 根的走势已经是「${MV.esc(now.pending.state_name)}」。连续满 ${now.pending.need} 根就换成「${MV.esc(now.pending.label)}」。</div>` : ""}
       <h3 style="margin:16px 0 6px">换挡到底有没有用</h3>
       <div class="tiles">
@@ -204,6 +236,14 @@ MV.pages.stock = async (view, params) => {
       </tbody></table></div>
       <div class="row" style="margin-top:10px"><button class="sm" id="mapMarks" data-tip="把图上的买卖箭头换成按换挡表做的买卖点。">在图上看换挡表的买卖点</button>
         <span class="small muted">共 ${map.log_count} 段，这里列最近 ${map.log.length} 段。点一行跳到那一段的开头。</span></div>`;
+    if (now.action === "short" || now.action === "hold_short") {
+      MV.api("/api/orders/open").then((book) => {
+        const mine = (book.positions || []).find((row) => row.code === code);
+        const qty = mine ? Number(mine.qty) || 0 : 0;
+        const slot = MV.$("#shortHeld");
+        if (slot && qty > 0) slot.innerHTML = `<div class="banner" style="margin:10px 0 0">你的账户里还持有 ${MV.num(qty, 0)} 股。做多和做空不能同时有：要先把这些卖掉，才能卖空。</div>`;
+      }).catch(() => {});
+    }
     const jump = (ts) => {
       const charts = [main.chart].concat(sub ? [sub.chart] : []);
       MV.charts.focus(charts, data.candles, Number(ts), 20, 50);
@@ -217,10 +257,11 @@ MV.pages.stock = async (view, params) => {
       MV.$("#chart").scrollIntoView({ behavior: "smooth", block: "center" });
     };
   };
-  MV.api(`/api/switchmap?code=${encodeURIComponent(code)}`).then(paintSwitch).catch((error) => {
+  const loadSwitch = () => MV.api(`/api/switchmap?code=${encodeURIComponent(code)}`).then(paintSwitch).catch((error) => {
     const box = MV.$("#switchBody");
     if (box) box.innerHTML = `<p class="error small">${MV.esc(error.message)}</p>`;
   });
+  loadSwitch();
 
   wireK(view, code);
   MV.$$("#jump button").forEach((b) => b.onclick = () => MV.$(`#${b.dataset.to}`).scrollIntoView({ behavior: "smooth", block: "center" }));
@@ -429,6 +470,7 @@ MV.pages.stock = async (view, params) => {
         </div>
         <p style="margin:10px 0 0">现在 ${MV.stateTag(applied.now.state)} 用「${MV.esc(applied.now.label)}」 <span class="tag ${actCls}">${actName}</span></p>
         <p class="small muted" style="margin:6px 0 0">每种走势用哪一套、什么情况下换，看左边「规律和换挡」。</p>
+        ${Object.values(applied.spec.map).some((pid) => pid.startsWith("short:")) ? `<p class="small amber" style="margin:6px 0 0">这张换挡表里有卖空的步骤。上面的成绩把卖空算进去了，但自动下单不会替你卖空：走到卖空那一步，它只把持仓卖掉，然后空仓。要卖空请自己在下单框里操作。</p>` : ""}
         ${startRow}`;
     } else {
       const t = applied.test || {};
@@ -504,7 +546,7 @@ MV.pages.stock = async (view, params) => {
     if ((localStorage.getItem("mv-marks") || "current") !== "current" && markMode !== "current") return;
     showSpecMarks(plan.spec, plan.kind === "map" ? "验证过的换挡表" : "验证过的组合");
   };
-  Promise.all([
+  const loadApplied = () => Promise.all([
     MV.api("/api/rules"),
     MV.api(`/api/applied?code=${encodeURIComponent(code)}`),
   ]).then(([rules, plan]) => {
@@ -515,6 +557,7 @@ MV.pages.stock = async (view, params) => {
     const box = MV.$("#appliedBody");
     if (box) box.innerHTML = `<p class="error small">${MV.esc(error.message)}</p>`;
   });
+  loadApplied();
 
   const ticket = MV.orderTicket(MV.$("#ticket"), { code, price: data.price, qty: cur.qty, trading });
   const tradeThis = (side) => {

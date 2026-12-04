@@ -83,3 +83,39 @@ def test_switching_plan_never_uses_later_bars():
         assert part.tolist() == whole[:cut].tolist()
     held = position_from_signal(whole)
     assert set(np.unique(held)) <= {0.0, 1.0}
+
+
+def test_short_bars_follow_a_fixed_number_of_shares():
+    open_ = np.array([10.0, 10.0, 8.0, 6.0])
+    close = np.array([10.0, 9.0, 7.0, 6.0])
+    pos = np.array([0.0, -1.0, -1.0, 0.0])
+    assert abs(compound(bar_pnl(open_, close, pos, cost=0.0)) - 0.4) < 1e-9
+    fee = np.full(4, 0.01)
+    assert abs(compound(bar_pnl(open_, close, pos, 0.0, fee)) - compound(bar_pnl(open_, close, pos, 0.0))) > 0.02
+    rising = bar_pnl(np.array([10.0, 10.0, 20.0]), np.array([10.0, 15.0, 20.0]), np.array([0.0, -1.0, 0.0]), 0.0)
+    assert abs(compound(rising) + 1.0) < 0.02
+
+
+def test_short_plans_join_only_when_a_borrow_rate_is_given():
+    rng = np.random.default_rng(11)
+    n = 700
+    drift = np.repeat([-0.004, 0.003, -0.004, 0.0, -0.004, 0.003, -0.004], n // 7 + 1)[:n]
+    close = 100 * np.exp(np.cumsum(drift + rng.normal(0, 0.012, n)))
+    open_ = np.r_[close[0], close[:-1]]
+    frame = pd.DataFrame({
+        "ts": 1_600_000_000 + np.arange(n) * 86400, "o": open_,
+        "h": np.maximum(open_, close) * 1.005, "l": np.minimum(open_, close) * 0.995,
+        "c": close, "v": np.full(n, 1e6),
+    })
+    plain = switch_map(frame, "US.TEST", COSTS)
+    assert plain["shorts"] is False
+    assert not any(pid.startswith("short:") for pid in plain["spec"]["map"].values())
+    both = switch_map(frame, "US.TEST", COSTS, borrow_rate=0.05)
+    assert both["shorts"] is True
+    assert any(pid.startswith("short:") for pid in both["spec"]["map"].values())
+    assert both["now"]["action"] in ("buy", "sell", "hold", "flat", "short", "cover", "hold_short")
+    assert validate(both["spec"]) == both["spec"]
+    whole = SignalBook(frame).build(both["spec"])
+    assert set(np.unique(whole)) <= {-1, 0, 1, 2}
+    part = SignalBook(frame.iloc[:500].reset_index(drop=True)).build(both["spec"])
+    assert part.tolist() == whole[:500].tolist()

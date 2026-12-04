@@ -1,6 +1,9 @@
 /* 总览: the monitored list fills the page. Picking stocks and K-line downloads live on 选股. */
 MV.pages.dash = async (view) => {
-  const ACTION = { buy: ["买入", "up"], sell: ["卖出", "down"], hold: ["继续持有", "ok"], flat: ["空仓等待", ""] };
+  const ACTION = {
+    buy: ["买入", "up"], sell: ["卖出", "down"], hold: ["继续持有", "ok"], flat: ["空仓等待", ""],
+    short: ["卖空", "down"], cover: ["买回", "up"], hold_short: ["继续做空", "amber"],
+  };
   view.classList.add("fill-page");
   view.innerHTML = `
     <div class="page-head">

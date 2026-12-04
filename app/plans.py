@@ -56,11 +56,25 @@ MAP_STATES = ("up", "down", "range", "squeeze", "neutral")
 _BY_PLAN: dict[str, dict] = {}
 
 
+SHORT = "short:"
+
+
 def plan_spec(pid: str) -> dict | None:
-    """The fixed plan behind an id from all_specs()."""
+    """The fixed plan behind an id from all_specs(). A `short:` id is the same plan used on the mirrored chart."""
     if not _BY_PLAN:
         _BY_PLAN.update({spec_id(spec): spec for spec in all_specs()})
-    return _BY_PLAN.get(pid)
+    return _BY_PLAN.get(pid.removeprefix(SHORT))
+
+
+def mirrored(frame: pd.DataFrame) -> pd.DataFrame:
+    """Prices turned upside down, so a rule that buys strength here sells weakness on the real chart."""
+    scale = float(frame["c"].iloc[0]) ** 2
+    out = frame.copy()
+    out["o"] = scale / frame["o"].astype(float)
+    out["h"] = scale / frame["l"].astype(float)
+    out["l"] = scale / frame["h"].astype(float)
+    out["c"] = scale / frame["c"].astype(float)
+    return out
 
 
 def holding_after(signal) -> np.ndarray:
@@ -112,7 +126,8 @@ def _name(sid: str) -> str:
 def spec_label(spec: dict) -> str:
     if spec.get("map"):
         used = {pid for state, pid in spec["map"].items() if pid != "cash" and state != "neutral"}
-        return f"按走势换挡（{len(used)} 套组合轮换）"
+        shorts = "，含做空" if any(pid.startswith(SHORT) for pid in used) else ""
+        return f"按走势换挡（{len(used)} 套组合轮换{shorts}）"
     if spec.get("regime"):
         return f"趋势期用「{_name(spec['regime']['trend'])}」，其余时间用「{_name(spec['regime']['range'])}」"
     text = f"「{_name(spec['entry'])}」"
@@ -204,13 +219,20 @@ class SignalBook:
         if spec.get("map"):
             regime = settled_states(self.states, spec["confirm"])
             n = len(self.df)
-            hold = {
-                pid: np.zeros(n) if pid == "cash" else holding_after(self.build(plan_spec(pid)))
-                for pid in set(spec["map"].values())
-            }
+            flipped = SignalBook(mirrored(self.df), params=self.params)
+
+            def position(pid: str) -> np.ndarray:
+                if pid == "cash":
+                    return np.zeros(n)
+                if pid.startswith(SHORT):
+                    return -holding_after(flipped.build(plan_spec(pid)))
+                return holding_after(self.build(plan_spec(pid)))
+
+            hold = {pid: position(pid) for pid in set(spec["map"].values())}
             target = np.array([hold[spec["map"][regime[i]]][i] for i in range(n)])
             before = np.r_[0.0, target[:-1]]
-            return np.where(target > before, 1, np.where(target < before, -1, 0)).astype(int)
+            # 1 = go long, 2 = go short, -1 = close. One target at a time, so never long and short together.
+            return np.where(target == before, 0, np.where(target > 0, 1, np.where(target < 0, 2, -1))).astype(int)
         if spec.get("regime"):
             trend = self.signal(spec["regime"]["trend"])
             other = self.signal(spec["regime"]["range"])

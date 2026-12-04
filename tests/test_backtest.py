@@ -95,3 +95,16 @@ def test_short_gains_when_price_falls_and_pays_to_borrow():
     held = run_backtest(_frame([10, 11, 12, 13, 14]), pd.Series([1, 0, 0, 0, 0]), "US.TEST", COSTS, cash=10_000, short=True)
     assert held["open"]["pnl_pct"] < 0
     assert held["stats"]["end_equity"] < 10_000
+
+
+def test_a_position_is_long_or_short_never_both():
+    frame = _frame([10, 11, 12, 13, 12, 9, 9])
+    signal = pd.Series([1, 0, 2, 0, -1, 0, 0])
+    result = run_backtest(frame, signal, "US.TEST", COSTS, cash=10_000, full=True)
+    first, second = result["trades"]
+    assert (first["side"], first["entry"], first["exit"]) == ("long", 11, 13)
+    assert (second["side"], second["entry"], second["exit"]) == ("short", 13, 9)
+    assert first["exit_ts"] == second["entry_ts"]
+    assert first["pnl"] > 0 and second["pnl"] > 0
+    assert abs(result["stats"]["end_equity"] - (10_000 + first["pnl"] + second["pnl"])) < 1e-6
+    assert result["open"] is None

@@ -19,6 +19,7 @@ from .plans import (
     KIND_NAME,
     SignalBook,
     all_specs,
+    mirrored,
     spec_id,
     spec_kind,
     spec_label,
@@ -56,17 +57,6 @@ def _score(stats: dict) -> float:
     ret = float(stats["ret"])
     drop = float(stats.get("max_dd") or 0)
     return ret - 0.5 * drop
-
-
-def mirrored(frame: pd.DataFrame) -> pd.DataFrame:
-    """Prices turned upside down, so a rule that buys strength here sells weakness on the real chart."""
-    scale = float(frame["c"].iloc[0]) ** 2
-    out = frame.copy()
-    out["o"] = scale / frame["o"].astype(float)
-    out["h"] = scale / frame["l"].astype(float)
-    out["l"] = scale / frame["h"].astype(float)
-    out["c"] = scale / frame["c"].astype(float)
-    return out
 
 
 def run_lab(frame: pd.DataFrame, code: str, costs: dict, lot: int = 0, cash: float = 100_000,
@@ -257,12 +247,13 @@ def plan_detail(frame: pd.DataFrame, spec: dict, code: str, costs: dict, lot: in
         for i in range(n)
     ] if first > 0 else []
     markers = []
-    enter, leave = ("short", "cover") if short else ("buy", "sell")
+    names = {"long": ("buy", "sell"), "short": ("short", "cover")}
     for trade in full["trades"]:
+        enter, leave = names[trade["side"]]
         markers.append({"time": trade["entry_ts"], "side": enter, "pnl": trade["pnl_pct"]})
         markers.append({"time": trade["exit_ts"], "side": leave, "pnl": trade["pnl_pct"]})
     if full.get("open"):
-        markers.append({"time": full["open"]["entry_ts"], "side": enter, "pnl": None})
+        markers.append({"time": full["open"]["entry_ts"], "side": names[full["open"]["side"]][0], "pnl": None})
     return {
         "id": spec_id(spec),
         "spec": spec,

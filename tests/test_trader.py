@@ -204,3 +204,27 @@ def test_simulated_auto_orders_even_when_closed_or_stale(tmp_path, monkeypatch):
     stale._auto_once()
     assert len(stale_fake.placed) == 1
     assert "模拟账户" in stale.status["auto_note"]
+
+
+def test_a_short_step_only_sells_what_is_held(tmp_path, monkeypatch):
+    class ShortStep:
+        def __init__(self, frame, states):
+            self.n = len(frame)
+
+        def build(self, spec):
+            signal = np.zeros(self.n)
+            signal[-2] = 2
+            return signal
+
+    flat, flat_fake, _ = _auto_setup(tmp_path / "flat", monkeypatch)
+    monkeypatch.setattr(trader_module, "SignalBook", ShortStep)
+    flat._auto_once()
+    assert flat_fake.placed == []
+
+    held, held_fake, _ = _auto_setup(tmp_path / "held", monkeypatch)
+    monkeypatch.setattr(trader_module, "SignalBook", ShortStep)
+    held_fake.positions = lambda trd_env, acc_id: [{"code": "US.AAPL", "qty": 30, "can_sell_qty": 30}]
+    held._auto_once()
+    assert len(held_fake.placed) == 1
+    assert held_fake.placed[0]["qty"] == 30
+    assert "SELL" in str(held_fake.placed[0]["side"]).upper()
